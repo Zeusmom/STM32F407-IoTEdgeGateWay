@@ -1,0 +1,165 @@
+# IoTEdgeGateway 推进日志
+
+> 项目：启明欣欣 STM32F407ZGT6（高配版 V6.1）物联网边缘网关
+> 工具链：STM32CubeMX 6.18.1 + STM32CubeIDE 2.2.0 + FreeRTOS V11.1.0（手动集成）
+> 协作方式：AI 给 CubeMX 配置清单 → 用户手动配置并确认 → AI 写代码并验证编译
+> 规划依据：`D:\STM32F407ZGT6\` 三份方案文档（18 步路线图）
+
+---
+
+## 状态总览
+
+| 阶段 | 内容 | 状态 |
+|---|---|---|
+| M0 | 时钟 168MHz / LED / 按键 / 蜂鸣器 | ✅ 板验通过 |
+| M0+ | FreeRTOS V11.1.0 手动集成（heap_4 32KB / TIM6 HAL 时基 / 间接路由） | ✅ 板验通过 |
+| Step1 | TIM7 1ms 中断（Prescaler=83 / Period=999 / NVIC 5） | ✅ 板验通过 |
+| Step2 | BSP/bsp_gpio 封装 + key_scan + 按键任务 | ✅ 板验通过 |
+| Step3 | USART1 115200 日志（bsp_uart：__io_putchar / log_printf / Banner / 心跳） | ✅ 板验通过（3 分钟连续运行） |
+| Step4 | BSP/bsp_dht11（PD3 单总线 + DWT us 延时）+ vSensorTask | 🔶 编译通过，**板验等 DHT11 到货** |
+| Step5 | RS485 驱动（USART2 + PG6 方向控制） | ⏸ 挂起，等硬件（P15 跳线帽、485 模块/传感器） |
+| Step6 | Modbus RTU 主站 | ⏸ 挂起，等 RS485 温湿度传感器 |
+| Step7 | W25Q128（SPI1）+ AT24C02（软件 I2C） | ✅ 板验通过（两项 PASS） |
+| Step8 | FSMC + LCD 点亮（ILI9341） | ✅ 板验通过（MADCTL 修复后四色铺满、彩条正常） |
+| Step9 | 触摸 XPT2046（软件 SPI + 五点校准） | ✅ 板验通过（校准参数存 EEPROM，坐标正常） |
+| Step10 | 外部 SRAM 1MB（FSMC NE3 @0x68000000） | ✅ 板验通过（1MB 走马灯 3 轮 PASS） |
+| **Step11** | **LVGL 8.3.11 移植（显示/输入端口 + 首个界面）** | ✅ 板验通过（界面+左下 PING 点击计数正常）；**已知硬件限制：触摸屏 X 中央区故障，UI 按钮靠边布局** |
+
+架构现状：
+- `BSP/`：bsp_gpio、bsp_uart、bsp_dht11、bsp_spi1_w25q、bsp_i2c_at24c02、bsp_lcd、bsp_touch、bsp_sram
+- `Middlewares/`：FreeRTOS（手动集成）、LVGL（8.3.11 内核 src + lv_conf.h + lv_port_disp/indev + lv_mem_sram）
+- `App/`：app_tasks（任务表集中 vKeyTask/vSensorTask 512字 prio2 + vGuiTask 2048字 prio1）+ gui_home（首屏 UI）
+- `main.c`：TIM7 回调里 g_tim7_1ms++ + app_lvgl_tick_1ms()（lv_tick_inc(1)）
+- 已知踩坑：任务栈 128 字装不下 log_printf（vsnprintf+缓冲）→ 栈溢出静默失效；已改 512 字 + `configCHECK_FOR_STACK_OVERFLOW=2` + 溢出钩子
+
+---
+
+## 详细日志
+
+### 2026-12-06 上午（M0~Step1）
+- 确认工程基座：.ioc 时钟 HSE 8MHz→PLL→168MHz、SWD、TIM6 时基
+- CubeMX CLI 激活 TIM7（1ms），生成 `MX_TIM7_Init`/`TIM7_IRQHandler`，NVIC 优先级 5
+- `main.c`：`HAL_TIM_Base_Start_IT(&htim7)`，回调 `g_tim7_1ms++`（预留改 `lv_tick_inc(1)`）
+- GCC 脚本（.codebuddy/build.ps1）验证编译通过
+
+### 2026-12-06 下午（Step2~3）
+- Step2：新建 BSP/bsp_gpio（LED/KEY/BEEP 宏 + 10ms 消抖 key_scan），vKeyTask 验证按键翻转
+- Step3：CubeMX 配 USART1（PA9/PA10 115200，NVIC 5）→ 新建 BSP/bsp_uart（__io_putchar、log_printf 整包发送、log_banner）
+- 板验问题排查：Banner 后日志无声但 LED 正常 → 定位为任务栈溢出（128 字太小）→ 栈加到 512 字 + 溢出钩子，3 分钟连续运行验证通过
+- 任务重构：按用户建议新建 App/app_tasks，任务代码从 main.c 迁出，任务表集中管理
+
+### 2026-12-06（Step4）
+- CubeMX 配 PD3（GPIO_Output + Pull-up + 默认 High + Label DHT11）
+- 新建 BSP/bsp_dht11：DWT 微秒延时、MODER 运行时切换、40bit 读取（高电平时长判位）、全超时保护
+- vSensorTask 每 2s 采样打印温湿度；GCC 编译通过
+- ⏳ 板验挂起：DHT11 未到货
+
+### 2026-12-06（Step7 启动）
+- Step5/6 挂起（等硬件），转入 Step7：W25Q128 + AT24C02
+- 用户完成 CubeMX 配置：SPI1 Full-Duplex Master（Mode0，Prescaler=8 → 10.5MHz，软 NSS）、PG8=W25_CS、PB8/PB9 开漏+上拉=IIC_SCL/SDA
+- 新建 BSP/bsp_spi1_w25q：JEDEC ID（EF4018 校验）、任意长度读、自动跨页编程、4KB 扇区擦除、BUSY 忙等待（超时保护）
+- 新建 BSP/bsp_i2c_at24c02：软件 I2C 100kHz（DWT 延时）、页写自动拆分 + ACK 轮询替代固定 5ms 延时、任意长度读
+- vSensorTask 增加一次性 storage_selftest()（W25 64B 擦写读比对 @sector0 + AT24C02 8B 写读比对 @0x00）
+- 编译通过（Flash 24.1KB / RAM 36.9KB）
+- 遗留小项：PG8 在 CubeMX 中默认电平为 Low（上电即选中 Flash、LED2 常亮），建议改为 High；代码已在 w25_init() 兜底拉高
+- ✅ 板验通过（W25/AT24 两项 PASS，心跳与 tim7_tick 严格同步；DHT11 未到货报 no response 属预期）
+
+### 2026-12-06（Step8：FSMC + LCD）
+- 用户完成 CubeMX 配置：FSMC Mode = NOR Flash/PSRAM/SRAM/ROM/LCD **4**（=NE4），Memory type = LCD Interface，Register Select = A12(PG2)，Data 16bits，Write Operation Enabled，Extended Mode Disabled，ADDSET=0 / DATAST=10 / BusTurnAround=0；PF10 = LCD_BL（默认 Low）
+- CubeMX LCD 异步模式下 Address / Asynchronous Wait / CLKDivision / DataLatency 不显示，属正常
+- 生成代码核对：PE3/PE4 仍是 LED0/LED1 的 GPIO_Output（截图里 A19/A20 冲突提示为泛化告警，无实际冲突），PG2=FSMC_A12、PG12=NE4、PD4=NOE、PD5=NWE、D0~D15 全对；`hsram4`=Bank4，HAL_SRAM_MODULE_ENABLED 已开
+- 新建 BSP/bsp_lcd.c/.h：命令/数据地址 0x6C001FFE / 0x6C002000、ILI9341 表驱动初始化序列（0xD3 读 ID 时临时放慢 FSMC DATAST 再恢复）、读 ID / 窗口 / 画点 / 填充 / 清屏 / 背光 PF10
+- App/app_tasks.c 新增 vDisplayTask（读 ID + 红绿蓝白各 1s + 彩色条定格，跑完 vTaskDelete(NULL)），已登记任务表
+- 编译通过（Flash 26.2KB / RAM 36.9KB）
+- 首轮板验：ID=0x9341 正确、四色刷屏正常，但**屏幕底部（软排线朝上侧）约 1/5 出现黑白条纹/花屏**
+- 依据用户提供的《2.8寸ILI9341 TFTLCD尺寸图（钢化玻璃TP）.pdf》定位：面板原生 **240(RGB)×320 竖屏**，而 `bsp_lcd.c` 初始化表把 MADCTL(0x36) 写成 `0x48`（MV=0，未交换行列），导致按横屏 320×240 写入时行 240~319 共 80 行从未刷新、列地址 240~319 被丢弃 → 底部花屏/渐变不全
+- 修复：新增 `bsp_lcd.h` 的 `LCD_MADCTL_LANDSCAPE` 宏（默认 `0x28`：MV=1 横屏 320×240 + BGR=1），注释列出 0x68/0x88/0xE8 镜像旋转候选与 RED/BLUE 互换时改 `0x20` 的说明；初始化表引用该宏
+- 编译通过（Flash 26.2KB），⏳ 待用户重新烧录复验：四色应铺满全屏、定格彩条应上下各半且无条纹
+- 复验通过：彩条渐变沿长边 320 变化、上下各半沿短边 240 对切，无条纹 → MADCTL 修复确认生效
+
+### 2026-12-06（Step9：触摸 XPT2046）
+- 用户完成 CubeMX 配置并生成：PA5=T_CLK、PB0=T_CS、PB1=T_MOSI、PB2=T_MISO、PF11=T_PEN（五组宏确认无误），NVIC 未勾（轮询）
+- 新建 BSP/bsp_touch.c/.h：软件 SPI（CS 低→8bit 命令上升沿锁存→1 BUSY 周期→12bit 下降沿读）、0x90 读 X / 0xD0 读 Y、8 次采样去抖（抖动 >120 丢弃整批）
+- 五点校准（四角+中心）：最小二乘拟合 x=ax*adx+bx*ady+cx / y=ay*adx+by*ady+cy（3x3 正规方程高斯消元），参数（magic+6 float+CRC16=30B）存 AT24C02 @0x20（避开 0x00~0x07 自检区），存入后读回校验
+- vTouchTask：延后 5s 启动（等显示自检跑完）→ touch_init（无参数或开机按住 KEY0 强制重校准）→ 50ms 轮询 T_PEN 打印 [TOUCH] x=..,y=..，一次按压一行
+- 编译通过（Flash 28.9KB / RAM 36.9KB）
+- ⏳ 板验挂起：首次上电应自动进五点校准（依次左上→右上→左下→右下→中心，屏上黄十字），完成后触摸打印坐标
+
+### 2026-12-06（小任务：串口日志降噪）
+- 用户反馈串口输出杂乱不便调试：心跳每 1s 一条 + DHT11 no response 每 2s 一条持续刷屏
+- bsp_uart：log_printf 增加秒级时间戳前缀 `[   42] `（`LOG_TIMESTAMP_ENABLE` 开关，默认开）
+- App/app_tasks.c 顶部新增集中日志策略块：`LOG_HEARTBEAT_SEC=10`（0=关）、`LOG_DHT11_SAME_SEC=30`（状态/数值变化立即打印，相同结果按间隔提醒）、`LOG_TOUCH_ECHO`（触摸回显开关）
+- 编译通过（Flash 29.2KB）
+
+### 2026-12-06（Step9 板验 + Step10：外部 SRAM）
+- Step9 板验通过：首次上电自动五点校准并提示 `calibration saved to EEPROM`，复位后 `calib loaded`，触摸坐标随手指移动；彩条 vs 黑屏定格差异解释（有无校准参数决定是否进校准清屏）
+- 用户完成 CubeMX：FSMC 再勾 `LCD 3`（NE3=PG10）、Memory type=SRAM、Address 19bits、Data 16bits、ADDSET=1/DATAST=10/BTA=0；地址线 A0~A5=PF0~5、A6~A9=PF12~15、A10/11=PG0/1、A12=PG2(与 LCD RS 共享)、A13~15=PG3~5、A16~18=PD11~13、NBL0/NBL1=PE0/PE1
+- **发现问题**：`hsram3.Init.WriteOperation = DISABLE`（用户漏勾 Write Operation），SRAM 只读，需用户回 CubeMX 开 Enabled 后重新生成；Bank4/LCD 配置原封未动 ✅
+- 新建 BSP/bsp_sram.c/.h：SRAM_BASE_ADDR=0x68000000 / SRAM_SIZE=1MB；走马灯自检 3 轮全 1MB（0x55AA 棋盘 / 0xAA55 互补 / 地址敏感 i*2+1），失败返回首个失配地址，~1.2s 一次性
+- vSensorTask 在存储自检后执行 SRAM 自检，打印 `[SRAM] 1MB walk test PASS/FAIL @addr`
+- 编译通过（Flash 29.6KB / RAM 37.0KB）
+- ⏳ 板验挂起：等用户改完 Write Operation 烧录，看 `[SRAM] 1MB walk test PASS`
+- ✅ 板验通过：`[SRAM] 1MB walk test PASS (0x68000000~0x680FFFFF)`（用户已改 Write Operation=Enabled）
+
+### 2026-12-06（Step11：LVGL 8.3.11 移植）
+- 版本决策：按规划文档用 8.3.11 而非 9.x（Cortex-M4F 无 NEON 拿不到 9.x SIMD 渲染收益；ThorVG 矢量引擎 Flash 占用大涨；8.3 是 8.x 收官版资料最全；差异封在 port 层可随时升级）
+- 用户放置源码：Middlewares/LVGL/{src, lvgl.h, LICENCE.txt}（376 文件与官方一致；lvgl.h 最初放错在 Middlewares 根，已移到 LVGL/ 下与 src 同级）
+- 新建 `Middlewares/LVGL/lv_conf.h`：RGB565 / LV_COLOR_16_SWAP=0（FSMC 整字传输）/ LV_MEM_CUSTOM=1 重定向外部 SRAM / LV_USE_PERF_MONITOR=1（验证期 FPS 角标）/ 字体只开 Montserrat 14+20 / Demos 全关
+- 新建 `Middlewares/LVGL/lv_mem_sram.c/.h`：LVGL 内核堆 first-fit 分配器，64KB @SRAM 0x68010000，块头 8B+相邻空闲合并+realloc；LVGL 单任务访问不加锁
+- `BSP/bsp_lcd` 加 `lcd_blit()`（设窗后整块写，LVGL flush 用）；`BSP/bsp_touch` 加 `touch_read_fast()`（单次采样 ~0.5ms，不阻塞 GUI）
+- 新建 `Middlewares/LVGL/lv_port_disp.c/.h`：lv_init 在此调用；双缓冲 320x40 x2 @SRAM 0x68000000/0x68006400；flush → lcd_blit
+- 新建 `Middlewares/LVGL/lv_port_indev.c/.h`：POINTER 设备，read_cb 走 touch_read_fast；touch_init 在此调用（参数无效自动校准）
+- `main.c` TIM7 回调加 `app_lvgl_tick_1ms()`（lv_tick_inc(1)），`app_tasks.h` 声明
+- `App/app_tasks.c`：删除 vDisplayTask/vTouchTask，新增 vGuiTask（lcd_init → lv_port_disp → lv_port_indev → gui_home_show → 5ms lv_timer_handler 循环，8KB 栈最低优先级）
+- 新建 `App/gui_home.c/.h`：首屏（标题 + 占位温湿度 + PING 按钮点击计数），留 `gui_home_update_sensor()` 接口给 Step12 采集接入
+- build.ps1 纳入 LVGL src（递归）+ 根层 port 文件 + include path
+- 编译通过：Flash 236KB / RAM 38KB（LVGL 内核增量 ~207KB，1MB Flash 占 23%）
+- 适配小坑：8.3.11 indev read_cb 返回 void、字段名 continue_reading
+- ⏳ 板验挂起：用户在 CubeIDE 把 src 设 source folder + include path 加 Middlewares/LVGL 后编译烧录，屏幕应出现深色界面 + FPS 角标，触摸 PING 按钮计数
+- CubeIDE 编译报错修复：lv_conf.h 的默认相对查找（../../lv_conf.h）在 CubeIDE make 构建下失效 + include path 未加 → 指引用户 Properties→Paths and Symbols：①Includes(GNU C) 加 /IoTEdgeGateway/Middlewares/LVGL ②Symbols(GNU C) 加宏 LV_CONF_INCLUDE_SIMPLE ③Source Location 标签页加 /IoTEdgeGateway/Middlewares/LVGL 整个文件夹（该版本无 Add/Remove from Build Path 选项，Source Location 等效）；编译烧录后屏幕灰、无心跳、[GUI] started 未打印
+- **HardFault 定位（时序竞争）**：vSensorTask 的 1MB 走马灯自检会重写全部 SRAM（含 LVGL 堆 0x68010000 的分配器链表与已分配对象），与 vGuiTask 的 LVGL 初始化并行 → 堆被毁 → lv_sram_malloc 越界 → HardFault（证据：[GUI] started 与心跳都没出现，SRAM 测试与 touch_init 时间戳重叠）
+- 修复：新增 volatile 标志 g_sram_test_done，vSensorTask 自检结束置位、vGuiTask 开头等待（20ms 轮询）；lv_mem_sram.c 加 blk_sane() 链表边界防御（size 越界即拒绝遍历，防静默踩踏）
+- 编译通过（Flash 236KB），⏳ 板验挂起：等待标志生效后屏幕应出深色界面+FPS 角标+PING 计数
+- **HardFault 第二轮定位（决定性手段）**：HardFault_Handler 加寄存器转储（MSP/PSP 判别取栈帧，打印 PC/LR/CFSR/HFSR/BFAR，USER CODE 段内实现 fault_dump，PC 可用 addr2line 对 .elf 反查）；结果 PC=draw_bg_img(lv_draw_sw_rect.c:358)、BFAR=0x0FF30FF7（形如两个 12bit ADC 值拼合）→ LVGL 内部结构被污染 → 元凶判定为自写 lv_sram 分配器在 malloc/free/realloc 循环后块链不一致
+- **A/B 实验定案**：lv_conf.h 改 LV_MEM_CUSTOM=0 + LV_MEM_SIZE=64KB（LVGL 内置分配器，静态数组放内部 RAM），烧录后界面正常显示 → 自写分配器方案废弃；lv_mem_sram.c 留存不用（blk_sane/free 短路顺序 bug 已修作教训）。架构定案：内核堆 64KB 内部 RAM，外部 SRAM 只放 LVGL 绘制缓冲（51KB）+ 未来大报文池。内部 RAM 静态占用 38→104KB（128KB 内，CCM 64KB 空闲）
+- Step11 板验（A/B 版）：界面显示正常 ✅；**发现左右镜像**（手机拍照镜像回来即正）→ MADCTL 0x28→0x68（MV=1+MX=1+BGR=1）
+- **触摸"无反应"根因 = 镜像 + touch_read_fast 无 dummy read**：镜像使按钮像素坐标与按压物理位置错位；XPT2046 是滞后型器件（发命令读到上一次转换结果），原 8 次交错采样靠平均掩盖，单次采样直接拿到错通道脏数据 → touch_read_fast 加 dummy read（X/Y 各先丢一次）
+- ping_event_cb 加串口日志 [GUI] PING clicked (#n)（替代已删除的 vTouchTask 坐标回显；触摸无 [TOUCH] 打印属预期）
+- **注意：MADCTL 改动后 EEPROM 旧校准参数作废，必须按住 KEY0 复位强制重校准**
+- DHT11 未接：gui_home_update_sensor() 接口就绪，温湿度上屏验证挂起至硬件到货（Step12 一并做本地闭环）
+- 编译通过（Flash 238KB / 内部 RAM 104KB），⏳ 复验挂起：镜像消失 + KEY0 重校准 + PING 点击计数/串口日志
+- 复验反馈：镜像已解决 ✅；触摸仍无反应——日志 [TOUCH] calib loaded 显示加载的是镜像前旧参数，用户无法做"按住 KEY0+复位"（五向按键只能点按）
+- 方案改进：CAL_MAGIC 改为 (0xCA1BF00D ^ LCD_MADCTL_LANDSCAPE)——校准参数与显示方向绑定，MADCTL 改动后旧参数 magic 不匹配自动失效、开机自动重校准，不再依赖按键；KEY0 强制校准仍保留备用
+- 按用户要求清理：gui_home ping_event_cb 删串口日志（屏幕计数即反馈）；vGuiTask 四步启动插桩改 GUI_BOOT_LOG 开关默认 0
+- 编译通过（Flash 238KB），⏳ 复验挂起：烧录即自动重校准 → 校准后 PING 计数正常即 Step11 完结
+- 复验反馈：magic 绑定生效（开机自动进校准）✅，但出现两个新线索：开机纯黑屏、点一下才出十字；校准保存后复位仍进校准
+- **校准流程两 bug 修复**：①touch_calibrate 循环只画"下一个"十字，第一个十字从未绘制 → 开机黑屏、用户乱点的位置被当作左上校准点 → 拟合必错 → 触摸乱；改为循环开头先画当前十字 ②cal_wait_release 3s 超时即中断未保存（日志却照打 saved 误导）→ 中断原因日志（release/press timeout）+ cal_save 失败细分日志（eeprom write/read error、verify mismatch）
+- 编译通过（Flash 238KB），⏳ 复验挂起：开机应显示左上十字 → 按点校准（每点松手要快，3s 内）→ 校准后 PING 计数
+- 复验反馈：直接进主页面无校准画面 → 上一轮（Bug A 时代）保存的坏数据 magic 匹配被加载（第一点乱点 → 映射坏 → 触摸无效）；CAL_MAGIC_BASE 递增 0xCA1BF00E（v2）作废坏数据触发一次重校准，此后固定
+- **触摸无效真因（数据级证据）**：日志 5 点 adc 中前 4 点线性自洽（X 正向 780↔2860、Y 反向 2900↔1100），第 5 点 center adc=(3666,56) 完全离群（浮空值特征，按压中途抬手，垃圾读数进均值）→ 5 点最小二乘被离群点污染 → 映射整体崩坏 → PING 点不中。**校准流程本身没问题，是数据质量防线缺失**
+- **三层质量防线**：①touch_read_raw 重构——浮空检测（按压状态+ADC ∈[50,4050]）丢弃重采、多采 4 个候选、剔除 min/max 各一个再平均 ②拟合后自检——反算 5 个校准点屏幕坐标，任一点误差 >40px 判定离群，拒绝保存并提示 redo ③CAL_MAGIC_BASE 递增 0xCA1BF00F（v3）作废含离群点的坏数据
+- 编译通过（Flash 239KB 无警告），⏳ 复验挂起：重校准（这次 5 点 adc 都应线性自洽 + 无 quality poor 告警）→ PING 计数 → 复位 calib loaded
+- 复验反馈：逐点几何检查生效，但中心点反复重按读数高度稳定 (3500~3800, 3400~3900)（±150 非噪声）→ 四角线性外推中心应≈(1890,1870)，实测换算物理位置≈显示区右上角外 80px（触摸膜边缘区）→ **判定硬件问题：触摸屏中心区域物理读数异常**（局部缺陷），软件不可修
+- **方案：改四角校准**——仿射映射 6 参数，4 角过定最小二乘足够（cal_fit 点数参数化）；移除中心点环节；cal_point_sane 适配 4 角单调性；拟合自检 4 点反算误差 ≤40px
+- **硬件疑点（待后续观察）**：触摸屏中心区域 ADC 稳定偏离线性。PING 按钮在底部中央（非正中心），校准完成后验证；若后续 UI 需覆盖正中心区域，注意中心触摸可能偏移
+- 编译通过（Flash 239KB），⏳ 复验挂起：四点校准 → saved → PING 计数 → 复位 calib loaded
+- **触摸无反应总根因（用户溯源要求后发现）**：lv_port_indev.c 的 indev_read 把 touch_read_fast 的 **ADC 原始值（700~3000）直接当屏幕像素坐标**喂给 LVGL（LVGL 要求 0~320），永远超屏 → 无论校准数据多正确 PING 必点不中。Step9 正常是因为 vTouchTask 用 touch_read（含校准映射）——用户"移植后触摸不适配"的直觉完全正确
+- 修复：indev_read 改用 touch_read（8 次滤波 + 校准映射，输出屏幕像素坐标）；touch_read_fast 仅诊断保留
+- 此前几轮校准修复（Bug A 第一十字、离群点防线、四点校准）都是必要的（保证映射正确），但最终点击不命中的一直是这个坐标量纲 bug
+- 编译通过（Flash 239KB），⏳ 复验挂起：四角校准 → PING 点击计数
+- **按压不稳修复**：XPT2046 的 PENIRQ 在转换期间会暂时释放——touch_read_raw 采样循环内查 PEN 会把正常按压误判抬手（press/release 每秒交替多次，LVGL clicked 永不触发）；去除循环内 PEN 检查（保留入口检查+ADC 范围过滤）+ indev 释放去抖（连续 3 次失败才算松开）
+- **硬件故障实锤（X 电阻层中央区）**：全部按压记录按物理 X 排列——边缘（左上 840~952/右上 2909/左下 873/右下 2953）全部正常；中央区（中心十字 3666~3932、PING 底部中央 3624~3648）adc_x 全部飙出四角量程 → 位置相关系统性偏移=触摸屏 X 电阻层中央区域局部故障，软件不可修。尺寸图（TP AA 60x46mm > LCD 57.6x43.2mm）证实触摸比显示区大 4~6%（校准已吸收），坐标系无错误
+- PING 按钮移至左下角（LV_ALIGN_BOTTOM_LEFT,16,-16）验证边缘区可点；UI 规划避开屏幕 X 中央区域，后续可考虑换触摸膜/屏总成
+- ✅ **板验通过：左下 PING 点击计数正常，Step11 完结**
+- 收尾清理：indev_read 诊断日志（press/adc 打印）与 cal_load 系数打印移除，保留全部修复（touch_read 映射、释放去抖、采样过滤）；编译通过（Flash 240KB）
+- **Step11 软件修复总账**：①分配器换 LVGL 内置（自写 SRAM 分配器踩踏弃用）②MADCTL 0x68 修镜像 ③indev 坐标量纲（touch_read_fast ADC→touch_read 映射）④PENIRQ 转换期暂时释放→采样循环去 PEN 检查+释放去抖 ⑤校准第一十字未画修复+离群点防线+四点校准 ⑥硬件故障（X 中央区）实锤非软件问题
+
+---
+
+## 资源备忘
+
+- Flash 1MB / 主 SRAM 128KB / CCM 64KB / 外部 SRAM 1MB / W25Q128 16MB
+- 当前占用：Flash ~19.4KB，bss ~36.6KB（其中 FreeRTOS 堆 32KB）
+- 浮点 printf 需链接器加 `-u _printf_float`（未加，当前代码全整数输出）
+- TF 卡（SDIO）启用前需将时钟树 PLL /Q 改为 7 → 48MHz
+- 剩余步骤：8 LCD/FSMC → 9 触摸 → 10 外部 SRAM → 11 LVGL → 12 任务骨架 → 13 MN316 上云 → 14 ESP8266 → 15 cJSON → 16 断网续传 → 17 IWDG/OTA → 18 验收

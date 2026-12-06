@@ -1,0 +1,35 @@
+/**
+  ******************************************************************************
+  * @file    bsp_touch.h
+  * @brief   XPT2046 电阻触摸驱动（软件 SPI，PB0/PA5/PB1/PB2/PF11）
+  *
+  *  - T_CS=PB0、T_CLK=PA5、T_MOSI=PB1、T_MISO=PB2(输入)、T_PEN=PF11(输入,低有效)
+  *  - 五点校准（最小二乘 6 参数），参数存 AT24C02 @0x20（30B）
+  *  - 上电开机时按住 KEY0 可强制重新校准
+  ******************************************************************************
+  */
+#ifndef BSP_TOUCH_H
+#define BSP_TOUCH_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#include "main.h"
+
+#define TOUCH_PRESSED   1
+#define TOUCH_RELEASED  0
+
+/* 触摸状态 */
+uint8_t touch_init(void);                              /* 读校准参数，无效自动校准；返回 0=OK 1=校准失败(未完成) */
+uint8_t touch_is_pressed(void);                        /* 1=按下(T_PEN 低) */
+uint8_t touch_read_raw(int16_t *adx, int16_t *ady);    /* 8 次采样滤波后的 ADC 值；0=有效 */
+uint8_t touch_read_fast(int16_t *adx, int16_t *ady);   /* 单次采样（LVGL indev 回调用，~0.5ms） */
+uint8_t touch_read(int16_t *x, int16_t *y);            /* 校准后屏幕坐标（越界返回 1，坐标仍有效可裁剪） */
+uint8_t touch_calibrate(void);                         /* 主动重新校准（LVGL 设置页/串口命令可调） */
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* BSP_TOUCH_H */

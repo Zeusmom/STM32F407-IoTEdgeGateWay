@@ -1,0 +1,10 @@
+# CubeIDE 构建产物
+Debug/
+
+# IDE 本地配置（可选保留，按需放开）
+.metadata/
+.settings/
+
+# 临时文件
+*.tmp
+*.bak

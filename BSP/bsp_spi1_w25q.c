@@ -1,0 +1,218 @@
+/**
+  ******************************************************************************
+  * @file    bsp_spi1_w25q.c
+  * @brief   W25Q128 SPI Flash 驱动实现
+  *
+  *  调用约束：任务上下文使用（擦除/编程忙等待最长 ~400ms/4KB 扇区）。
+  *  后续多任务共享时需在 App 层加 mutex_flash（规划文档 F0/任务划分已预留）。
+  ******************************************************************************
+  */
+#include "bsp_spi1_w25q.h"
+#include "FreeRTOS.h"
+#include "task.h"
+
+extern SPI_HandleTypeDef hspi1;   /* main.c 中由 CubeMX 生成 */
+
+/* 软件片选：低=选中 */
+#define W25_CS_LOW()    HAL_GPIO_WritePin(W25_CS_GPIO_Port, W25_CS_Pin, GPIO_PIN_RESET)
+#define W25_CS_HIGH()   HAL_GPIO_WritePin(W25_CS_GPIO_Port, W25_CS_Pin, GPIO_PIN_SET)
+
+/* W25Q128 指令集 */
+#define W25_CMD_WRITE_ENABLE   0x06u
+#define W25_CMD_READ_STATUS1   0x05u
+#define W25_CMD_READ_DATA      0x03u
+#define W25_CMD_PAGE_PROGRAM   0x02u
+#define W25_CMD_SECTOR_ERASE   0x20u
+#define W25_CMD_JEDEC_ID       0x9Fu
+
+#define SR1_BUSY               0x01u
+
+/* ------------------------------ 基础收发 ---------------------------------- */
+static uint8_t w25_spi_tx(const uint8_t *buf, uint16_t len)
+{
+    return (HAL_SPI_Transmit(&hspi1, (uint8_t *)buf, len, 100) == HAL_OK) ? W25_OK : W25_ERR_TIMEOUT;
+}
+
+static uint8_t w25_spi_rx(uint8_t *buf, uint16_t len)
+{
+    return (HAL_SPI_Receive(&hspi1, buf, len, 100) == HAL_OK) ? W25_OK : W25_ERR_TIMEOUT;
+}
+
+static uint8_t w25_send_addr_cmd(uint8_t cmd, uint32_t addr)
+{
+    uint8_t hdr[4];
+    hdr[0] = cmd;
+    hdr[1] = (uint8_t)(addr >> 16);
+    hdr[2] = (uint8_t)(addr >> 8);
+    hdr[3] = (uint8_t)addr;
+    return w25_spi_tx(hdr, 4);
+}
+
+/* ------------------------------ 忙等待 ------------------------------------ */
+static uint8_t w25_wait_busy(uint32_t timeout_ms)
+{
+    uint32_t t0 = HAL_GetTick();
+    uint8_t cmd = W25_CMD_READ_STATUS1;
+    uint8_t sr;
+
+    for (;;)
+    {
+        W25_CS_LOW();
+        if (w25_spi_tx(&cmd, 1) != W25_OK)
+        {
+            W25_CS_HIGH();
+            return W25_ERR_TIMEOUT;
+        }
+        if (w25_spi_rx(&sr, 1) != W25_OK)
+        {
+            W25_CS_HIGH();
+            return W25_ERR_TIMEOUT;
+        }
+        W25_CS_HIGH();
+
+        if ((sr & SR1_BUSY) == 0)
+        {
+            return W25_OK;
+        }
+        if ((HAL_GetTick() - t0) > timeout_ms)
+        {
+            return W25_ERR_TIMEOUT;
+        }
+        vTaskDelay(1);   /* 需 FreeRTOS 上下文；1ms 让出 */
+    }
+}
+
+/* ------------------------------ 接口 -------------------------------------- */
+uint8_t w25_init(void)
+{
+    /* MX_GPIO_Init 中 PG8 默认电平为低（选中）——上电第一时间释放 */
+    W25_CS_HIGH();
+    return W25_OK;
+}
+
+uint8_t w25_read_jedec_id(uint8_t id[3])
+{
+    uint8_t cmd = W25_CMD_JEDEC_ID;
+
+    W25_CS_LOW();
+    if (w25_spi_tx(&cmd, 1) != W25_OK)
+    {
+        W25_CS_HIGH();
+        return W25_ERR_TIMEOUT;
+    }
+    if (w25_spi_rx(id, 3) != W25_OK)
+    {
+        W25_CS_HIGH();
+        return W25_ERR_TIMEOUT;
+    }
+    W25_CS_HIGH();
+    return W25_OK;
+}
+
+uint8_t w25_read(uint32_t addr, uint8_t *buf, uint32_t len)
+{
+    if (buf == NULL || len == 0 || (addr + len) > W25_TOTAL_SIZE)
+    {
+        return W25_ERR_PARAM;
+    }
+
+    W25_CS_LOW();
+    if (w25_send_addr_cmd(W25_CMD_READ_DATA, addr) != W25_OK)
+    {
+        W25_CS_HIGH();
+        return W25_ERR_TIMEOUT;
+    }
+    uint8_t ret = w25_spi_rx(buf, (uint16_t)len);
+    W25_CS_HIGH();
+    return ret;
+}
+
+uint8_t w25_write(uint32_t addr, const uint8_t *buf, uint32_t len)
+{
+    if (buf == NULL || len == 0 || (addr + len) > W25_TOTAL_SIZE)
+    {
+        return W25_ERR_PARAM;
+    }
+
+    while (len > 0u)
+    {
+        uint32_t page_off = addr % W25_PAGE_SIZE;
+        uint32_t chunk = W25_PAGE_SIZE - page_off;
+        if (chunk > len)
+        {
+            chunk = len;
+        }
+
+        /* Write Enable */
+        uint8_t cmd = W25_CMD_WRITE_ENABLE;
+        W25_CS_LOW();
+        if (w25_spi_tx(&cmd, 1) != W25_OK)
+        {
+            W25_CS_HIGH();
+            return W25_ERR_TIMEOUT;
+        }
+        W25_CS_HIGH();
+
+        /* Page Program */
+        W25_CS_LOW();
+        if (w25_send_addr_cmd(W25_CMD_PAGE_PROGRAM, addr) != W25_OK)
+        {
+            W25_CS_HIGH();
+            return W25_ERR_TIMEOUT;
+        }
+        if (w25_spi_tx(buf, (uint16_t)chunk) != W25_OK)
+        {
+            W25_CS_HIGH();
+            return W25_ERR_TIMEOUT;
+        }
+        W25_CS_HIGH();
+
+        if (w25_wait_busy(50) != W25_OK)   /* 页编程 tPP 典型 0.7ms / 最大 3ms */
+        {
+            return W25_ERR_TIMEOUT;
+        }
+
+        addr += chunk;
+        buf  += chunk;
+        len  -= chunk;
+    }
+    return W25_OK;
+}
+
+uint8_t w25_erase_sector(uint32_t addr)
+{
+    addr -= (addr % W25_SECTOR_SIZE);   /* 对齐到 4KB 扇区边界 */
+
+    uint8_t cmd = W25_CMD_WRITE_ENABLE;
+    W25_CS_LOW();
+    if (w25_spi_tx(&cmd, 1) != W25_OK)
+    {
+        W25_CS_HIGH();
+        return W25_ERR_TIMEOUT;
+    }
+    W25_CS_HIGH();
+
+    W25_CS_LOW();
+    if (w25_send_addr_cmd(W25_CMD_SECTOR_ERASE, addr) != W25_OK)
+    {
+        W25_CS_HIGH();
+        return W25_ERR_TIMEOUT;
+    }
+    W25_CS_HIGH();
+
+    return w25_wait_busy(500);          /* 扇区擦除典型 45ms / 最大 400ms */
+}
+
+uint8_t w25_read_status1(void)
+{
+    uint8_t cmd = W25_CMD_READ_STATUS1;
+    uint8_t sr = 0;
+
+    W25_CS_LOW();
+    if (w25_spi_tx(&cmd, 1) == W25_OK)
+    {
+        w25_spi_rx(&sr, 1);
+    }
+    W25_CS_HIGH();
+    return sr;
+}

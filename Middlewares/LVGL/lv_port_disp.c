@@ -1,0 +1,46 @@
+/**
+  ******************************************************************************
+  * @file    lv_port_disp.c
+  * @brief   LVGL 显示端口实现
+  *
+  *  布局（外部 SRAM 1MB 头部）：
+  *    0x68000000 ~ 0x680063FF  draw buffer 1（320 x 40 x 2B = 25600B）
+  *    0x68006400 ~ 0x6800C7FF  draw buffer 2（双缓冲，小撕裂 + 直写不等待）
+  *    0x68010000 ~ ...         LVGL 内核堆（lv_mem_sram.c）
+  *
+  *  flush：lcd_blit() 设置 ILI9341 地址窗口后整块写入，CPU 直写 FSMC。
+  ******************************************************************************
+  */
+#include "lv_port_disp.h"
+#include "bsp_lcd.h"
+#include "bsp_sram.h"
+
+#define DISP_BUF_LINES      40
+#define BUF1_OFF            0x00000000u
+#define BUF2_OFF            (LCD_WIDTH * DISP_BUF_LINES * 2u)   /* 25600B 偏移 */
+
+static lv_disp_draw_buf_t s_draw_buf;
+static lv_disp_drv_t      s_disp_drv;
+
+static void disp_flush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *color_p)
+{
+    lcd_blit((uint16_t)area->x1, (uint16_t)area->y1,
+             (uint16_t)area->x2, (uint16_t)area->y2, (const uint16_t *)color_p);
+    lv_disp_flush_ready(drv);
+}
+
+void lv_port_disp_init(void)
+{
+    lv_init();
+
+    lv_color_t *buf1 = (lv_color_t *)(SRAM_BASE_ADDR + BUF1_OFF);
+    lv_color_t *buf2 = (lv_color_t *)(SRAM_BASE_ADDR + BUF2_OFF);
+    lv_disp_draw_buf_init(&s_draw_buf, buf1, buf2, LCD_WIDTH * DISP_BUF_LINES);
+
+    lv_disp_drv_init(&s_disp_drv);
+    s_disp_drv.hor_res  = LCD_WIDTH;
+    s_disp_drv.ver_res  = LCD_HEIGHT;
+    s_disp_drv.flush_cb = disp_flush;
+    s_disp_drv.draw_buf = &s_draw_buf;
+    lv_disp_drv_register(&s_disp_drv);
+}
