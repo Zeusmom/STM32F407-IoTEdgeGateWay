@@ -1,11 +1,14 @@
 /**
   ******************************************************************************
   * @file    app_msg.h
-  * @brief   应用层消息定义：任务间通信的统一数据结构（Step12 任务骨架）
+  * @brief   应用层消息定义：传感器数据的发布/订阅中心（Step12 建，StepE 改造）
   *
-  *  设计原则：sensor_msg_t 是全系统传感器上报的统一载体，
-  *  采集任务（sensor）、显示任务（gui）、上云任务（Step13 MN316 / Step14 ESP8266）
-  *  都围绕同一结构工作，后续接入新传感器只扩字段不改架构。
+  *  设计原则：sensor_msg_t 是全系统传感器上报的统一载体。
+  *  旧版"单队列多消费者"有缺陷：xQueueReceive 会抢消息，gui/net 各收一半
+  *  （StepE 板验实锤）。现改为"最新值快照 + 序号跟踪"的发布/订阅模型：
+  *  - 发布者（采集任务）每拍写快照
+  *  - 每个消费者自持 last_seq，独立判断有无新数据，互不影响
+  *  - 消费者漏拍可通过 seq 差值统计（诊断用）
   * ******************************************************************************
   */
 #ifndef APP_MSG_H
@@ -30,17 +33,14 @@ typedef struct
     uint8_t  humi_dec;   /* 湿度小数部分 */
 } sensor_msg_t;
 
-/* ============================ 传感器数据队列 ============================== */
-/* 深度 4：sensor 2s 一拍，gui 5ms 一拍消费，正常情况下永远不满；
- * 用 xQueueOverwrite（队列须建为长度 1 的 OVERWRITE 队列）或 xQueueSend 均可，
- * 本工程选 xQueueSend + 满则丢最旧（发送侧 fail 即视为积压，打印计数） */
-#define SENSOR_QUEUE_LEN     4u
+/* ========================= 发布 / 订阅（StepE 定案） ====================== */
+/* 发布：采集任务每拍调用（临界区保护快照+序号） */
+void app_sensor_publish(const sensor_msg_t *msg);
 
-/* 队列创建（在 app_tasks_create() 前调用一次） */
-void app_msg_init(void);
-
-/* 获取队列句柄（供采集/显示/上云任务使用；未初始化返回 NULL） */
-void *app_sensor_queue(void);
+/* 消费：每个消费者持有独立的 last_seq（初值 0），非阻塞轮询。
+ * 返回 1=有新数据（out=最新快照，*lost=本消费者漏掉的拍数）；0=无更新。
+ * 漏拍是设计预期（消费者只关心最新值，中间帧自动跳过）。 */
+uint8_t app_sensor_fetch_latest(sensor_msg_t *out, uint32_t *last_seq, uint32_t *lost);
 
 #ifdef __cplusplus
 }

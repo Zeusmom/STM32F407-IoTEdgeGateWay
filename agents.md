@@ -26,7 +26,8 @@
 | **Step11** | **LVGL 8.3.11 移植（显示/输入端口 + 首个界面）** | ✅ 板验通过（界面+左下 PING 点击计数正常）；**已知硬件限制：触摸屏 X 中央区故障，UI 按钮靠边布局** |
 | **Step12** | **任务骨架（sensor→队列→GUI 本地闭环）** | ✅ 板验通过（模拟温湿度 2s 缓变上屏）；真实 DHT11 接入 = `SENSOR_SIMULATE` 改 0 重编译 |
 | **Step15** | **cJSON 封包（OneNET 物模型 JSON）** | ✅ 板验通过（串口 2s 一条合法 JSON+回读自检）；payload 三通道共用 |
-| **StepE** | **以太网上行（LAN8720+LwIP raw UDP→电脑）** | 🔶 代码完成编译通过，⏳ 板验挂起（PC 网卡 192.168.0.1 + UDP 监听 8080） |
+| **StepE** | **以太网上行（LAN8720+LwIP raw UDP→电脑）** | ✅ 板验通过（PC 自制 UDP 脚本每 2s 收 JSON from 192.168.0.10） |
+| **Step4 补** | **DHT11 真机接入** | ⏸ 延后：模块引脚序 DATA/3V3/GND 与 P8 座(GND/18B20/VCC3.3)不合，等杜邦线转接（步骤见 Step12 日志） |
 
 架构现状：
 - `BSP/`：bsp_gpio、bsp_uart、bsp_dht11、bsp_spi1_w25q、bsp_i2c_at24c02、bsp_lcd、bsp_touch、bsp_sram
@@ -180,7 +181,11 @@
 - 编译通过：**Flash 284.7KB(+.ccmram 64KB 计入共 351KB)/1MB；主 SRAM bss+data 57.9KB/128KB（45%）；CCM 64KB 满载**
 - CubeIDE 事故与恢复：误点 Restore Defaults 清掉手动 include（FreeRTOS/BSP/App/cJSON/LV_CONF_INCLUDE_SIMPLE），.cproject 已由 AI 直接修复四处；Source Location 未受影响
 - **agents.md 反复"丢失"真相**：该文件在 Step11 时代被 git 提交后从未更新，历次"还原"= git restore/discard 打回 HEAD 旧版；对策=每次板验后及时提交，正式副本存 D:\STM32F407ZGT6\IoTEdgeGateway_AGENTS副本.md
-- ⏳ 板验步骤：PC 网卡手动 192.168.0.1/255.255.255.0 → UDP 助手监听 8080 → 板插网线复位 → 串口 [UDP] netif up: 192.168.0.10 → 电脑每 2s 收 JSON
+- ⏳→✅ 板验：PC 网卡手动 192.168.0.1/24（Win+R ncpa.cpl → 以太网 IPv4）→ AI 自制零安装接收器（D:\STM32F407ZGT6\UDP接收测试.bat + udp_receive_test.ps1，绑定 8080）→ 板插网线复位 → **电脑每 2s 收到 JSON from 192.168.0.10，StepE 板验通过**
+- 板验插曲：网络调试助手收不到而脚本收到——排查优先级：防火墙拦该 exe（首次弹窗点取消）> 本机地址绑错网卡（VMware 虚拟网卡等）> 8080 端口冲突（与脚本同开）> 协议误选 TCP；后续用助手时注意
+- **DHT11 真机延后**：模块引脚序 DATA/3V3/GND 与 P8 座 GND/18B20(PD3)/VCC3.3 不合（板载 R49 4.7K 上拉已就绪），无杜邦线暂无法转接；到货后乱序跳接 → `SENSOR_SIMULATE` 改 0 重编译即闭环；临时加的 DATA 电平诊断已删（曾引入 g_dht11_diag_level 于 bsp_dht11，已完全还原）
+- **发布/订阅重构（StepE 板验发现的关键 bug）**：旧 xQueueSensor 单队列被 vGuiTask/vNetTask 两消费者 xQueueReceive 抢消息，各收一半 → UDP 温度序列与屏幕显示各自跳变、合起来才连续。重构 app_msg：删除队列，改为"最新值快照+序号跟踪"（app_sensor_publish / app_sensor_fetch_latest，临界区保护，消费者自持 last_seq 独立取数，seq 差可算漏拍）；app_msg_init/app_sensor_queue 移除，Step13 上云任务将来直接订阅。复验通过：串口/UDP/屏幕数值一致，UDP id 连续递增
+- 模拟序列小数偶发 0.3/0.1 属 sensor_simulate 公式固有（t 按真实秒取模 + 任务循环耗时累积漂移，非 bug）；真实 DHT11 接入后不跑此公式
 
 ---
 

@@ -21,7 +21,6 @@
 #include "app_msg.h"
 #include "app_pack.h"
 #include "app_udp.h"
-#include "queue.h"
 #include "main.h"
 #include <string.h>
 
@@ -43,8 +42,8 @@ static uint32_t s_sensor_seq = 0;
 #define GUI_BOOT_LOG         0     /* GUI 启动四步插桩日志；定位问题时改 1 */
 
 /* ====================== 传感器数据源选择（Step12） ======================== */
-/* 1=模拟温湿度（DHT11 硬件未到货，验证 队列→上屏 本地闭环）
- * 0=真实 DHT11 采样（硬件到货后改 0 即切回，Step4 一并板验闭环） */
+/* 1=模拟温湿度（60s 缓变；DHT11 引脚序不合 P8 座，等杜邦线转接后改 0）
+ * 0=真实 DHT11 采样（P8 座接线：DATA→中间脚 18B20/PD3） */
 #define SENSOR_SIMULATE      1
 
 /* ============================ 按键 + 心跳任务 ============================= */
@@ -167,14 +166,12 @@ static void sensor_simulate(sensor_msg_t *msg)
 
 static void vSensorTask(void *pvParameters)
 {
-    QueueHandle_t q = (QueueHandle_t)app_sensor_queue();
     sensor_msg_t  msg;
     dht11_data_t  d;
     /* 降噪：状态/数值变化立即打印；不变时按 LOG_DHT11_SAME_SEC 提醒一次 */
     uint8_t  last_ret = 0xFF;
     uint8_t  last_temp = 0xFF, last_humi = 0xFF;
     uint32_t last_print_tick = 0;
-    uint32_t q_drop = 0;
     static char json[APP_PACK_JSON_SIZE];   /* 封包输出缓冲（静态，不占栈） */
 
     if (dht11_init() != 0)
@@ -222,16 +219,8 @@ static void vSensorTask(void *pvParameters)
         msg.humi_int = d.humi_int;  msg.humi_dec = d.humi_dec;
 #endif
 
-        /* 投递（非阻塞）：满则丢弃最旧不补发，计满数便于诊断 GUI 侧积压 */
-        if (xQueueSend(q, &msg, 0) != pdPASS)
-        {
-            q_drop++;
-            if ((q_drop % 10u) == 1u)
-            {
-                log_printf("[QUEUE] sensor queue full, dropped=%lu\r\n",
-                           (unsigned long)q_drop);
-            }
-        }
+        /* 发布最新快照：gui/net 各自独立跟踪序号取数（互不抢消息） */
+        app_sensor_publish(&msg);
 
         /* Step15：JSON 封包 + 回读自检（payload 即将来 MQTT 上报原文） */
         int jlen = app_pack_sensor_json(&msg, json, sizeof(json));
@@ -282,9 +271,9 @@ static void vSensorTask(void *pvParameters)
  * 校准参数无效时 lv_port_indev_init 内部自动进五点校准（屏上黄十字）。 */
 static void vGuiTask(void *pvParameters)
 {
-    QueueHandle_t q = (QueueHandle_t)app_sensor_queue();
     sensor_msg_t  msg;
     sensor_msg_t  last = { .valid = 0 };   /* 最近一次有效数据（valid 后才上屏） */
+    uint32_t      gui_last_seq = 0;        /* 本消费者已处理的序号（独立跟踪） */
 
     /* 等 SRAM 走马灯自检结束：它会重写整个 1MB（含 LVGL 堆/绘制缓冲区） */
     while (g_sram_test_done == 0)
@@ -316,14 +305,11 @@ static void vGuiTask(void *pvParameters)
     {
         lv_timer_handler();               /* LVGL 任务处理（刷新/输入/动画） */
 
-        /* 非阻塞收队列：一次排空，只留最新值（积压时旧帧不重复刷屏）。
-         * LVGL 单任务模型：lv_* 调用只在本任务，队列只是数据搬运不碰 lv。 */
-        while (xQueueReceive(q, &msg, 0) == pdTRUE)
+        /* 非阻塞取最新快照（发布/订阅模型，见 app_msg.h）。
+         * LVGL 单任务模型：lv_* 调用只在本任务，取数只是数据搬运不碰 lv。 */
+        if (app_sensor_fetch_latest(&msg, &gui_last_seq, NULL) && msg.valid)
         {
-            if (msg.valid)
-            {
-                last = msg;
-            }
+            last = msg;
         }
         if (last.valid)
         {
@@ -386,8 +372,6 @@ static const app_task_def_t s_task_table[] =
 
 void app_tasks_create(void)
 {
-    app_msg_init();   /* 消息队列先于任务创建（sensor/gui 任务都要取句柄） */
-
     for (uint32_t i = 0; i < sizeof(s_task_table) / sizeof(s_task_table[0]); i++)
     {
         BaseType_t r = xTaskCreate(s_task_table[i].fn, s_task_table[i].name,

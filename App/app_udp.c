@@ -5,7 +5,7 @@
   *
   *  职责：
   *  1. NO_SYS=1 模式下周期调 MX_LWIP_Process()（收帧/超时/链路检查）
-  *  2. 从 xQueueSensor 取 sensor_msg_t -> app_pack JSON -> udp_sendto 电脑
+  *  2. 订阅最新 sensor_msg_t（发布/订阅模型）-> app_pack JSON -> udp_sendto 电脑
   *
   *  设计约束：
   *  - LwIP raw API 单任务访问（本任务），与 FreeRTOS 队列天然解耦
@@ -19,7 +19,6 @@
 #include "lwip.h"
 #include "lwip/udp.h"
 #include "bsp_uart.h"
-#include "queue.h"
 #include <string.h>
 
 /* gnetif 定义在 LWIP/App/lwip.c（lwip.h/ethernetif.h 均未导出声明） */
@@ -34,7 +33,6 @@ extern struct netif gnetif;
 
 void vNetTask(void *pvParameters)
 {
-    QueueHandle_t q = (QueueHandle_t)app_sensor_queue();
     static char json[APP_PACK_JSON_SIZE];   /* 静态缓冲，不占任务栈 */
 
     /* 等协议栈就绪（MX_LWIP_Init 在 main 调度器启动前已跑完） */
@@ -58,18 +56,15 @@ void vNetTask(void *pvParameters)
 
     sensor_msg_t  msg;
     uint32_t sent_ok = 0, sent_err = 0;
+    uint32_t net_last_seq = 0;               /* 本消费者已发送的序号（独立跟踪） */
 
     for (;;)
     {
         /* LwIP 周期服务：收帧 + 超时 + 链路检查（10ms 节拍） */
         MX_LWIP_Process();
 
-        /* 非阻塞收采样数据（一次排空只留最新） */
-        uint8_t has_new = 0;
-        while (xQueueReceive(q, &msg, 0) == pdTRUE)
-        {
-            has_new = 1;
-        }
+        /* 非阻塞取最新快照（发布/订阅模型；每拍只发最新一条） */
+        uint8_t has_new = app_sensor_fetch_latest(&msg, &net_last_seq, NULL);
 
         if (has_new)
         {
