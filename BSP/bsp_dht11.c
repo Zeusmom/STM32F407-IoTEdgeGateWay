@@ -1,10 +1,11 @@
 /**
   ******************************************************************************
   * @file    bsp_dht11.c
-  * @brief   DHT11 温湿度传感器单总线驱动实现（PD3）
+  * @brief   DHT11 温湿度传感器单总线驱动实现（数据脚 PA15 / 标签 DHT11_TEMP）
   *
   *  调用约束：只能在任务上下文调用（含 18ms 阻塞 + 位采样轮询）。
   *  位时序用"测量高电平持续时间"判 0/1（阈值 50us），对中断抖动不敏感。
+  *  数据脚由 bsp_dht11.h 的 DHT11_DATA_* 映射，切换引脚只需改该处。
   ******************************************************************************
   */
 #include "bsp_dht11.h"
@@ -35,16 +36,16 @@ static void dht11_us(uint32_t us)
 /* ---------------------------- 方向切换（MODER） --------------------------- */
 static void dht11_mode_output(void)
 {
-    uint32_t pos = POSITION_VAL(DHT11_Pin);
-    DHT11_GPIO_Port->MODER = (DHT11_GPIO_Port->MODER & ~(3UL << (pos * 2u)))
-                           |  (1UL << (pos * 2u));          /* 01: 输出 */
-    HAL_GPIO_WritePin(DHT11_GPIO_Port, DHT11_Pin, GPIO_PIN_SET);
+    uint32_t pos = POSITION_VAL(DHT11_DATA_Pin);
+    DHT11_DATA_GPIO_Port->MODER = (DHT11_DATA_GPIO_Port->MODER & ~(3UL << (pos * 2u)))
+                                |  (1UL << (pos * 2u));       /* 01: 输出 */
+    HAL_GPIO_WritePin(DHT11_DATA_GPIO_Port, DHT11_DATA_Pin, GPIO_PIN_SET);
 }
 
 static void dht11_mode_input(void)
 {
-    uint32_t pos = POSITION_VAL(DHT11_Pin);
-    DHT11_GPIO_Port->MODER &= ~(3UL << (pos * 2u));         /* 00: 输入（保留上拉） */
+    uint32_t pos = POSITION_VAL(DHT11_DATA_Pin);
+    DHT11_DATA_GPIO_Port->MODER &= ~(3UL << (pos * 2u));      /* 00: 输入（保留上拉） */
 }
 
 /* ---------------------------- 电平等待（带超时） -------------------------- */
@@ -52,7 +53,7 @@ static void dht11_mode_input(void)
 static uint8_t dht11_wait(GPIO_PinState level, uint32_t timeout_us)
 {
     uint32_t start = DWT->CYCCNT;
-    while (HAL_GPIO_ReadPin(DHT11_GPIO_Port, DHT11_Pin) != level)
+    while (HAL_GPIO_ReadPin(DHT11_DATA_GPIO_Port, DHT11_DATA_Pin) != level)
     {
         if ((DHT11_CYCLES_PER_US != 0u) &&
             ((DWT->CYCCNT - start) > timeout_us * DHT11_CYCLES_PER_US))
@@ -71,9 +72,9 @@ uint8_t dht11_read(dht11_data_t *out)
 
     /* 1. 起始信号：拉低 ≥18ms → 拉高 30us → 释放总线 */
     dht11_mode_output();
-    HAL_GPIO_WritePin(DHT11_GPIO_Port, DHT11_Pin, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(DHT11_DATA_GPIO_Port, DHT11_DATA_Pin, GPIO_PIN_RESET);
     dht11_us(20000);
-    HAL_GPIO_WritePin(DHT11_GPIO_Port, DHT11_Pin, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(DHT11_DATA_GPIO_Port, DHT11_DATA_Pin, GPIO_PIN_SET);
     dht11_us(30);
     dht11_mode_input();
 

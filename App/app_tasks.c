@@ -42,9 +42,10 @@ static uint32_t s_sensor_seq = 0;
 #define GUI_BOOT_LOG         0     /* GUI 启动四步插桩日志；定位问题时改 1 */
 
 /* ====================== 传感器数据源选择（Step12） ======================== */
-/* 1=模拟温湿度（60s 缓变；DHT11 引脚序不合 P8 座，等杜邦线转接后改 0）
- * 0=真实 DHT11 采样（P8 座接线：DATA→中间脚 18B20/PD3） */
-#define SENSOR_SIMULATE      1
+/* 1=模拟温湿度（60s 缓变；仅用于无传感器时验证上屏/上行闭环）
+ * 0=真实 DHT11 采样（数据脚 PA15 / CubeMX 标签 DHT11_TEMP，映射见 bsp_dht11.h）；
+ *   当前已接真机并板验通过，需退回仿真时改回 1 重编译 */
+#define SENSOR_SIMULATE      0
 
 /* ============================ 按键 + 心跳任务 ============================= */
 /* 10ms 周期扫描（key_scan 内部消抖），KEY0~2 翻转 LED0~2，KEY3 翻转蜂鸣器；
@@ -149,8 +150,8 @@ static void storage_selftest(void)
 
 /* ============================ DHT11 采样任务 ============================== */
 /* 每 2s 采样一次（DHT11 要求采样间隔 ≥1s），上电先延时 1.5s 等传感器稳定。
- * Step12：采样结果封装成 sensor_msg_t 投入 xQueueSensor，与 GUI/上云解耦；
- * SENSOR_SIMULATE=1 时发模拟缓变温湿度（DHT11 未到货，先验证上屏闭环）。 */
+ * Step12：采样结果封装成 sensor_msg_t，经 app_msg 发布/订阅快照送给 GUI/上云；
+ * SENSOR_SIMULATE=1 时用模拟缓变温湿度替代真机采样（仅调试闭环用）。 */
 #if SENSOR_SIMULATE
 static void sensor_simulate(sensor_msg_t *msg)
 {

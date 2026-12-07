@@ -16,7 +16,7 @@
 | Step1 | TIM7 1ms 中断（Prescaler=83 / Period=999 / NVIC 5） | ✅ 板验通过 |
 | Step2 | BSP/bsp_gpio 封装 + key_scan + 按键任务 | ✅ 板验通过 |
 | Step3 | USART1 115200 日志（bsp_uart：__io_putchar / log_printf / Banner / 心跳） | ✅ 板验通过（3 分钟连续运行） |
-| Step4 | BSP/bsp_dht11（PD3 单总线 + DWT us 延时）+ vSensorTask | 🔶 编译通过，**板验等 DHT11 到货** |
+| Step4 | BSP/bsp_dht11（单总线 + DWT us 延时）+ vSensorTask | ✅ 板验通过（真机数据脚 PA15，见 Step4 补） |
 | Step5 | RS485 驱动（USART2 + PG6 方向控制） | ⏸ 挂起，等硬件（P15 跳线帽、485 模块/传感器） |
 | Step6 | Modbus RTU 主站 | ⏸ 挂起，等 RS485 温湿度传感器 |
 | Step7 | W25Q128（SPI1）+ AT24C02（软件 I2C） | ✅ 板验通过（两项 PASS） |
@@ -24,11 +24,11 @@
 | Step9 | 触摸 XPT2046（软件 SPI + 五点校准） | ✅ 板验通过（校准参数存 EEPROM，坐标正常） |
 | Step10 | 外部 SRAM 1MB（FSMC NE3 @0x68000000） | ✅ 板验通过（1MB 走马灯 3 轮 PASS） |
 | **Step11** | **LVGL 8.3.11 移植（显示/输入端口 + 首个界面）** | ✅ 板验通过（界面+左下 PING 点击计数正常）；**已知硬件限制：触摸屏 X 中央区故障，UI 按钮靠边布局** |
-| **Step12** | **任务骨架（sensor→队列→GUI 本地闭环）** | ✅ 板验通过（模拟温湿度 2s 缓变上屏）；真实 DHT11 接入 = `SENSOR_SIMULATE` 改 0 重编译 |
+| **Step12** | **任务骨架（sensor→发布/订阅→GUI 本地闭环）** | ✅ 板验通过；真实 DHT11 已于 Step4 补接入（`SENSOR_SIMULATE=0`） |
 | **Step15** | **cJSON 封包（OneNET 物模型 JSON）** | ✅ 板验通过（串口 2s 一条合法 JSON+回读自检）；payload 三通道共用 |
 | **StepE** | **以太网上行（LAN8720+LwIP raw UDP→电脑）** | ✅ 板验通过（PC 自制 UDP 脚本每 2s 收 JSON from 192.168.0.10） |
 | **Step15b** | **MQTT 客户端骨架（LwIP mqtt.c→PC mosquitto）** | ✅ 板验通过（上行 post 2s 一条进 broker、下行 set 命令板子串口回显）；Step13 接 OneNET 只改 app_mqtt.c 顶部宏 |
-| **Step4 补** | **DHT11 真机接入** | ⏸ 延后：模块引脚序 DATA/3V3/GND 与 P8 座(GND/18B20/VCC3.3)不合，等杜邦线转接（步骤见 Step12 日志） |
+| **Step4 补** | **DHT11 真机接入** | ✅ 板验通过：P8/P9 均为母座且引脚序不合 → 改用 P12 排针 PA15（Label `DHT11_TEMP`）+ 杜邦线，`SENSOR_SIMULATE=0` |
 
 架构现状：
 - `BSP/`：bsp_gpio、bsp_uart、bsp_dht11、bsp_spi1_w25q、bsp_i2c_at24c02、bsp_lcd、bsp_touch、bsp_sram
@@ -200,6 +200,16 @@
 - 操作速查（板验常态）：启动 broker `mosquitto.exe -c mosquitto.conf -v` → 看 `mosquitto_sub -h 127.0.0.1 -t edge/# -v` → 发命令 `mosquitto_pub -h 127.0.0.1 -t "edge/property/set" -m <json>`
 - 板子端串口判据：`[MQTT] connected` → `subscribed "edge/property/set" (qos1)` → `[MQTT] pub #N`（N 连续递增=闭环稳定）
 
+### 2026-12-07（Step4 补：DHT11 真机接入，改用 PA15）
+- 起因：P8 专用座(GND/18B20(PD3)/VCC3.3)是母座且引脚序与模块(DATA/3V3/GND)不合；原理图里备用的 P9 红外座同为母座 → 用户改用 **P12 排针 pin21 = PA15** 接杜邦线，电源地由 P7 排针(3.3V/GND)引
+- CubeMX（用户配）：PA15 = GPIO_Output + Pull-up + 默认 High + Label `DHT11_TEMP`；PD3 旧标签 `DHT11` 未删；SYS 仍是 Serial Wire，PA15 可用（PB3/PB4 同属 JTAG 组已在跑 SPI1 且板验通过）
+- **生成前风险核查**：全局记忆 + agents.md 均记录 `LWIP/Target/ethernetif.c` 的 `ETH_RX_BUFFER_CNT=4U` 在 USER CODE 区外；逐文件扫描确认 main.c / stm32f4xx_it.c / main.h / lwipopts.h 的手写代码全在 USER CODE 区内；`.cproject` 手动 include 已提交可复原（工作区干净、无 stash、HEAD=b48acbf）
+- 生成后实测：`ethernetif.c` 被覆盖回 12U（已恢复 4U + 注释，与 HEAD 一致）；`lwipopts.h` 多出模板行 `RECV_BUFSIZE_DEFAULT 2000000000`（NO_SYS/SOCKET=0 不参与编译，无害）；`.cproject` 只补了源码目录列表与 cpuclock=168；USER CODE 区、PHY_PRE_CONFIG 与手动 include 全部保留
+- **代码**：`BSP/bsp_dht11.h` 新增数据脚映射（优先 `DHT11_TEMP_*`=PA15，标签缺失时回退 `DHT11_*`=PD3）；`BSP/bsp_dht11.c` 全量改用 `DHT11_DATA_Pin/DHT11_DATA_GPIO_Port`，时序逻辑零改动；预处理展开验证 = GPIOA(0x40020000) + PIN15(0x8000)，避免驱动误读仍被配置的 PD3
+- 编译通过：生成后（模拟态）Flash text 314360B / 主 SRAM bss 58336B，与生成前一致；切到 `SENSOR_SIMULATE=0` 真实采样分支后 text 314928B / bss 58336B（sensor_simulate 被裁掉、dht11_read 链入，净增 568B）
+- ✅ **板验通过（用户反馈「成功」）**：`SENSOR_SIMULATE=0` 真机采样生效，Step4 与 Step4 补一并闭环
+- 遗留：①PD3 的 `DHT11` 标签仍在 .ioc 中，删它会再触发一次生成（又会覆盖 `ETH_RX_BUFFER_CNT`），暂不清理 ②`app_tasks.c` 真实采样分支在 `dht11_read` 失败时仍会复制未初始化的 d 数值到 msg（GUI/MQTT 靠 msg.valid 挡住），后续可加失败清零
+
 ---
 
 ## 资源备忘
@@ -209,5 +219,6 @@
 - 浮点 printf 需链接器加 `-u _printf_float`（未加，全整数输出；cJSON 数值用字符串规避）
 - TF 卡（SDIO）启用前需将时钟树 PLL /Q 改为 7 → 48MHz
 - 以太网：LAN8720 RMII（PG11/13/14=TX 组），B1=ON；B1=ON 时 ESP8266（PA1）互斥挂起；PA2 MDIO 与 485_TX 同节点（Step5/6 启用时错峰）
+- **DHT11**：数据脚 **PA15**（P12 排针 pin21，CubeMX Label `DHT11_TEMP`），P8 专用座(PD3)弃用；无板载上拉，靠 GPIO 内部上拉/模块自带 4.7K；`SENSOR_SIMULATE=0`；**每次 CubeMX 重新生成后必须把 `LWIP/Target/ethernetif.c` 的 `ETH_RX_BUFFER_CNT` 从 12U 改回 4U**
 - **agents.md 是 git 跟踪文件（小写文件名）**：每次板验通过后随代码一并提交，防止 git restore 打回旧版；正式副本 D:\STM32F407ZGT6\IoTEdgeGateway_AGENTS副本.md
 - 剩余步骤：13 MN316 上OneNET（app_mqtt 改宏）→ 16 断网续传(TF卡FatFS) → 17 IWDG/OTA → 18 验收；Step5/6 挂起等 RS485，Step14 挂起（B1 互斥）

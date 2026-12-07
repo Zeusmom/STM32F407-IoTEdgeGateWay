@@ -1,7 +1,7 @@
 /**
   ******************************************************************************
   * @file    bsp_dht11.h
-  * @brief   DHT11 温湿度传感器单总线驱动（数据脚 PD3）
+  * @brief   DHT11 温湿度传感器单总线驱动（数据脚 PA15 / 标签 DHT11_TEMP）
   *
   *  协议：主机拉低 ≥18ms → 释放总线 → DHT 响应(低80us+高80us)
   *        → 40bit 数据（湿整/湿小/温整/温小/校验和，每bit=50us低+26~28us高(0)/70us高(1)）
@@ -18,6 +18,20 @@ extern "C" {
 #endif
 
 #include "main.h"
+
+/* ------------------------------ 数据脚映射 ---------------------------------
+ * 真机接线走 P12 排针 PA15（CubeMX 标签 DHT11_TEMP）；P8 专用座的 PD3
+ * 标签 DHT11 仍保留在 .ioc 中，若沿用 DHT11_Pin 会读到空脚 → 永远 no response。
+ * 因此显式按优先级选择数据脚：存在 DHT11_TEMP 标签时用它，否则回退 PD3。
+ * CubeMX 已把该脚配成推挽输出 + 上拉 + 默认高，驱动运行时只切 MODER。
+ */
+#if defined(DHT11_TEMP_Pin) && defined(DHT11_TEMP_GPIO_Port)
+#define DHT11_DATA_Pin        DHT11_TEMP_Pin
+#define DHT11_DATA_GPIO_Port  DHT11_TEMP_GPIO_Port
+#else
+#define DHT11_DATA_Pin        DHT11_Pin
+#define DHT11_DATA_GPIO_Port  DHT11_GPIO_Port
+#endif
 
 typedef struct
 {

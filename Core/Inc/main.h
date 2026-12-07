@@ -87,6 +87,8 @@ void Error_Handler(void);
 #define BEED_GPIO_Port GPIOG
 #define W25_CS_Pin GPIO_PIN_8
 #define W25_CS_GPIO_Port GPIOG
+#define DHT11_TEMP_Pin GPIO_PIN_15
+#define DHT11_TEMP_GPIO_Port GPIOA
 #define DHT11_Pin GPIO_PIN_3
 #define DHT11_GPIO_Port GPIOD
 #define LED2_Pin GPIO_PIN_9
