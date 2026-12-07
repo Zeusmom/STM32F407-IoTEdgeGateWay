@@ -97,14 +97,19 @@
 #define CHECKSUM_CHECK_ICMP6 0
 /*-----------------------------------------------------------------------------*/
 /* USER CODE BEGIN 1 */
-/* 本工程内存收紧（StepE）：bss 104KB/128KB，LwIP 默认参数放不下
- *  - PBUF_POOL_SIZE: 默认 16 个 pbuf ≈ 25KB → 收到 4 个（仅 UDP 小报文 + ARP/ICMP）
- *  - PBUF_POOL_BUFSIZE: 显式声明 1500（满帧能力，ping 大包不掉）
- *  - LWIP_TCP: 关闭（只用 UDP，省 Flash ~30KB + PCB 池 RAM）
+/* 本工程内存收紧（StepE 建，Step15b 更新）：
+ *  - PBUF_POOL_SIZE: 默认 16 个 pbuf ≈ 25KB → 收到 4 个（UDP 小报文 + ARP/ping + TCP 收发）
+ *  - PBUF_POOL_BUFSIZE: 显式声明 1500（满帧能力）
+ *  - LWIP_TCP: Step15b 重开（MQTT 基于 TCP），配套收紧 TCP 池参数
  */
 #define PBUF_POOL_SIZE      4
 #define PBUF_POOL_BUFSIZE   1500
-#define LWIP_TCP            0
+#define LWIP_TCP            1
+/* TCP 收紧：本工程只有 1 条 MQTT 出站连接，无监听服务 */
+#define MEMP_NUM_TCP_PCB    2       /* 默认 5：1 条 MQTT + 1 冗余 */
+#define TCP_SND_BUF         2048    /* 默认 2920x2 级别；小报文足够 */
+#define TCP_WND             2048    /* 默认 4xMSS；broker 下行命令是小包 */
+#define LWIP_MQTT           1       /* Step15b：启用官方 mqtt.c 客户端 */
 /* USER CODE END 1 */
 
 #ifdef __cplusplus

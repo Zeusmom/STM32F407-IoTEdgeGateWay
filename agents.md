@@ -27,6 +27,7 @@
 | **Step12** | **任务骨架（sensor→队列→GUI 本地闭环）** | ✅ 板验通过（模拟温湿度 2s 缓变上屏）；真实 DHT11 接入 = `SENSOR_SIMULATE` 改 0 重编译 |
 | **Step15** | **cJSON 封包（OneNET 物模型 JSON）** | ✅ 板验通过（串口 2s 一条合法 JSON+回读自检）；payload 三通道共用 |
 | **StepE** | **以太网上行（LAN8720+LwIP raw UDP→电脑）** | ✅ 板验通过（PC 自制 UDP 脚本每 2s 收 JSON from 192.168.0.10） |
+| **Step15b** | **MQTT 客户端骨架（LwIP mqtt.c→PC mosquitto）** | ✅ 板验通过（上行 post 2s 一条进 broker、下行 set 命令板子串口回显）；Step13 接 OneNET 只改 app_mqtt.c 顶部宏 |
 | **Step4 补** | **DHT11 真机接入** | ⏸ 延后：模块引脚序 DATA/3V3/GND 与 P8 座(GND/18B20/VCC3.3)不合，等杜邦线转接（步骤见 Step12 日志） |
 
 架构现状：
@@ -187,14 +188,26 @@
 - **发布/订阅重构（StepE 板验发现的关键 bug）**：旧 xQueueSensor 单队列被 vGuiTask/vNetTask 两消费者 xQueueReceive 抢消息，各收一半 → UDP 温度序列与屏幕显示各自跳变、合起来才连续。重构 app_msg：删除队列，改为"最新值快照+序号跟踪"（app_sensor_publish / app_sensor_fetch_latest，临界区保护，消费者自持 last_seq 独立取数，seq 差可算漏拍）；app_msg_init/app_sensor_queue 移除，Step13 上云任务将来直接订阅。复验通过：串口/UDP/屏幕数值一致，UDP id 连续递增
 - 模拟序列小数偶发 0.3/0.1 属 sensor_simulate 公式固有（t 按真实秒取模 + 任务循环耗时累积漂移，非 bug）；真实 DHT11 接入后不跑此公式
 
+### 2026-12-07（Step15b：MQTT 客户端骨架）
+- 规划定案：分层 app_mqtt（业务状态机）→ LwIP mqtt.c（官方实现）→ 传输层（本次以太网 / Step13 MN316 AT）；业务层传输无关，Step13 只换传输不改业务
+- **lwipopts.h USER CODE 更新**：`LWIP_TCP 0→1`（MQTT 基于 TCP，必须重开）+ `LWIP_MQTT=1` + TCP 收紧（MEMP_NUM_TCP_PCB=2 / TCP_SND_BUF=2048 / TCP_WND=2048）；实测主 SRAM 仅 +1.4KB
+- 新建 `App/app_mqtt.h/.c`：非阻塞状态机（DISCONNECTED --5s 节流重连--> CONNECTING --> CONNECTED）挂 vNetTask 10ms tick（NO_SYS 下必须与 MX_LWIP_Process 同任务调用）；连接成功自动订阅 `edge/property/set`(QoS1)；CONNECTED 态经发布订阅模型取最新采样→`edge/property/post`(QoS0, payload=app_pack 现有 JSON)；日志降噪（状态变化才打印、发布每 10 条 1 条）
+- **LwIP 2.1.2 三个坑（已踩已解）**：①头文件在 `lwip/apps/mqtt.h` ②`task.h` 必须在 `FreeRTOS.h` 之后 ③`mqtt_client_t` 是不透明类型不能静态定义——用 `mqtt_client_new()`（mem_calloc）/`mqtt_client_free()`，断线重连=释放重建；枚举名是 `MQTT_CONNECT_ACCEPTED/DISCONNECTED/TIMEOUT`（不是 MQTT_CONNECTED）
+- 连接参数集中在 app_mqtt.c 顶部宏：BROKER_IP=192.168.0.1:1883、clientId=edge-gw-001、keepalive=30s；**Step13 接 OneNET 只改这组宏**
+- 编译：**Flash text 314.3KB/1MB（31%）；主 SRAM ~59KB/128KB（46%）**
+- ✅ **板验通过**：PC mosquitto（D:\File\Mosquitto，conf=listener 1883 + allow_anonymous true）①broker -v 收到 `Received PUBLISH from edge-gw-001 'edge/property/post' (50 bytes)` ②`mosquitto_sub -h 127.0.0.1 -t edge/# -v` 每 2s 一条温湿度 JSON ③`mosquitto_pub -t "edge/property/set" -m test123` → 板子串口 `[MQTT] rx topic/payload` 回显
+- **双 broker 大坑（耗了半天的根因）**：Windows 服务版 mosquitto 开机自启占 `127.0.0.1:1883`（默认拒绝匿名），与手动 broker（0.0.0.0:1883，板子连它）并存——sub/pub 连服务版、板子连手动 broker，互不相通（pub/sub 能互通、板子消息永远看不到）；netstat -ano 见两个 LISTENING PID 实锤；**修复：`net stop mosquitto` 停服务 + `sc config mosquitto start= demand` 改手动启动防开机复发**
+- 操作速查（板验常态）：启动 broker `mosquitto.exe -c mosquitto.conf -v` → 看 `mosquitto_sub -h 127.0.0.1 -t edge/# -v` → 发命令 `mosquitto_pub -h 127.0.0.1 -t "edge/property/set" -m <json>`
+- 板子端串口判据：`[MQTT] connected` → `subscribed "edge/property/set" (qos1)` → `[MQTT] pub #N`（N 连续递增=闭环稳定）
+
 ---
 
 ## 资源备忘
 
 - Flash 1MB / 主 SRAM 128KB / CCM 64KB / 外部 SRAM 1MB / W25Q128 16MB
-- 当前占用：Flash text 284.7KB（+.ccmram 初值 64KB 共 351KB/1MB）；主 SRAM bss+data 57.9KB/128KB（45%，LVGL 堆已挪 CCM）；CCM 64KB 满载（LVGL 堆）；外部 SRAM 绘制缓冲 51KB
+- 当前占用：Flash text 314.3KB/1MB（31%，-Og；TCP+MQTT 已启用）；主 SRAM bss+data ~59KB/128KB（46%，LVGL 堆已挪 CCM）；CCM 64KB 满载（LVGL 堆）；外部 SRAM 绘制缓冲 51KB
 - 浮点 printf 需链接器加 `-u _printf_float`（未加，全整数输出；cJSON 数值用字符串规避）
 - TF 卡（SDIO）启用前需将时钟树 PLL /Q 改为 7 → 48MHz
 - 以太网：LAN8720 RMII（PG11/13/14=TX 组），B1=ON；B1=ON 时 ESP8266（PA1）互斥挂起；PA2 MDIO 与 485_TX 同节点（Step5/6 启用时错峰）
 - **agents.md 是 git 跟踪文件（小写文件名）**：每次板验通过后随代码一并提交，防止 git restore 打回旧版；正式副本 D:\STM32F407ZGT6\IoTEdgeGateway_AGENTS副本.md
-- 剩余步骤：StepE 板验 → 13 MN316 上OneNET → 15b MQTT 接入 → 16 断网续传(TF卡FatFS) → 17 IWDG/OTA → 18 验收；Step5/6 挂起等 RS485，Step14 挂起（B1 互斥）
+- 剩余步骤：13 MN316 上OneNET（app_mqtt 改宏）→ 16 断网续传(TF卡FatFS) → 17 IWDG/OTA → 18 验收；Step5/6 挂起等 RS485，Step14 挂起（B1 互斥）

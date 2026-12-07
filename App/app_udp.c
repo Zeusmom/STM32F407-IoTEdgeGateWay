@@ -16,6 +16,7 @@
 #include "app_udp.h"
 #include "app_msg.h"
 #include "app_pack.h"
+#include "app_mqtt.h"
 #include "lwip.h"
 #include "lwip/udp.h"
 #include "bsp_uart.h"
@@ -62,6 +63,9 @@ void vNetTask(void *pvParameters)
     {
         /* LwIP 周期服务：收帧 + 超时 + 链路检查（10ms 节拍） */
         MX_LWIP_Process();
+
+        /* Step15b：MQTT 状态机 tick（与 LwIP 同任务调用，见 app_mqtt.h） */
+        app_mqtt_step();
 
         /* 非阻塞取最新快照（发布/订阅模型；每拍只发最新一条） */
         uint8_t has_new = app_sensor_fetch_latest(&msg, &net_last_seq, NULL);
