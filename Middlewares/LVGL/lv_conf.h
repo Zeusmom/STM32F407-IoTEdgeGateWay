@@ -22,7 +22,13 @@
  * HardFault 元凶；若通过则长期保留此方案（内核堆 64KB 在内部 RAM 完全放得下，
  * 外部 SRAM 只放 LVGL 绘制缓冲 + 后续大报文池）。 */
 #define LV_MEM_CUSTOM           0
-#define LV_MEM_SIZE             (64u * 1024u)   /* 64KB 内部 RAM 静态数组 */
+#define LV_MEM_SIZE             (64u * 1024u)   /* LVGL 内核堆：已挪 CCM RAM（下方宏） */
+
+/* LVGL 内核堆（lv_mem.c 的 work_mem_int 64KB）挪入 CCM RAM：
+ * 该数组只被 CPU 读写、零 DMA 参与，CCM 的"不可 DMA"限制不影响；
+ * 释放主 SRAM 64KB（RAM 占用 94%→44%）。链接脚本已有 .ccmram 段。
+ * 注意：LV_ATTRIBUTE_LARGE_RAM_ARRAY 仅修饰 work_mem_int（lv_mem.c:95）。 */
+#define LV_ATTRIBUTE_LARGE_RAM_ARRAY  __attribute__((section(".ccmram")))
 
 /* --------------------- Tick：手动模式（TIM7 1ms 中断） -------------------- */
 #define LV_TICK_CUSTOM          0

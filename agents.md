@@ -24,11 +24,15 @@
 | Step9 | 触摸 XPT2046（软件 SPI + 五点校准） | ✅ 板验通过（校准参数存 EEPROM，坐标正常） |
 | Step10 | 外部 SRAM 1MB（FSMC NE3 @0x68000000） | ✅ 板验通过（1MB 走马灯 3 轮 PASS） |
 | **Step11** | **LVGL 8.3.11 移植（显示/输入端口 + 首个界面）** | ✅ 板验通过（界面+左下 PING 点击计数正常）；**已知硬件限制：触摸屏 X 中央区故障，UI 按钮靠边布局** |
+| **Step12** | **任务骨架（sensor→队列→GUI 本地闭环）** | ✅ 板验通过（模拟温湿度 2s 缓变上屏）；真实 DHT11 接入 = `SENSOR_SIMULATE` 改 0 重编译 |
+| **Step15** | **cJSON 封包（OneNET 物模型 JSON）** | ✅ 板验通过（串口 2s 一条合法 JSON+回读自检）；payload 三通道共用 |
+| **StepE** | **以太网上行（LAN8720+LwIP raw UDP→电脑）** | 🔶 代码完成编译通过，⏳ 板验挂起（PC 网卡 192.168.0.1 + UDP 监听 8080） |
 
 架构现状：
 - `BSP/`：bsp_gpio、bsp_uart、bsp_dht11、bsp_spi1_w25q、bsp_i2c_at24c02、bsp_lcd、bsp_touch、bsp_sram
-- `Middlewares/`：FreeRTOS（手动集成）、LVGL（8.3.11 内核 src + lv_conf.h + lv_port_disp/indev + lv_mem_sram）
-- `App/`：app_tasks（任务表集中 vKeyTask/vSensorTask 512字 prio2 + vGuiTask 2048字 prio1）+ gui_home（首屏 UI）
+- `Middlewares/`：FreeRTOS（手动集成）、LVGL（8.3.11，内核堆 64KB 已挪 CCM）、cJSON（v1.7.19）、Third_Party/LwIP（2.1.2 NO_SYS=1）
+- `LWIP/`：App(lwip.c) + Target(ethernetif/lwipopts)
+- `App/`：app_tasks（key/sensor/net 512字 prio2 + gui 2048字 prio1）+ app_msg（sensor_msg_t+xQueueSensor）+ app_pack（cJSON 封包）+ app_udp（UDP 上行）+ gui_home（首屏 UI）
 - `main.c`：TIM7 回调里 g_tim7_1ms++ + app_lvgl_tick_1ms()（lv_tick_inc(1)）
 - 已知踩坑：任务栈 128 字装不下 log_printf（vsnprintf+缓冲）→ 栈溢出静默失效；已改 512 字 + `configCHECK_FOR_STACK_OVERFLOW=2` + 溢出钩子
 
@@ -154,12 +158,38 @@
 - 收尾清理：indev_read 诊断日志（press/adc 打印）与 cal_load 系数打印移除，保留全部修复（touch_read 映射、释放去抖、采样过滤）；编译通过（Flash 240KB）
 - **Step11 软件修复总账**：①分配器换 LVGL 内置（自写 SRAM 分配器踩踏弃用）②MADCTL 0x68 修镜像 ③indev 坐标量纲（touch_read_fast ADC→touch_read 映射）④PENIRQ 转换期暂时释放→采样循环去 PEN 检查+释放去抖 ⑤校准第一十字未画修复+离群点防线+四点校准 ⑥硬件故障（X 中央区）实锤非软件问题
 
+### 2026-12-07（Step12：任务骨架 + 本地闭环）
+- 定位：sensor 与 gui 两任务此前零数据通路（gui_home_update_sensor 从未被调用，屏显 `--.-` 占位）——本步补齐"采集→队列→上屏"骨架，并为上云预留统一结构
+- 新建 `App/app_msg.h/.c`：`sensor_msg_t`（seq/tick_ms/valid/温湿度整数+小数，全整数设计规避 `_printf_float`）+ xQueueSensor 深度 4 集中创建（app_msg_init），任务经 app_sensor_queue() 取句柄
+- `app_tasks.c`：vSensorTask 加 `SENSOR_SIMULATE` 开关（默认 1，app_tasks.c:43）：模拟 60s 循环缓变 25.0~27.9C / 50~59%RH；xQueueSend 非阻塞、满则丢最旧+计数告警；vGuiTask 非阻塞 xQueueReceive 排空留最新、**值变化才调** gui_home_update_sensor（lv_label 无去重，避免无效重绘）；app_tasks_create() 先 app_msg_init() 再建任务
+- ✅ **板验通过：屏幕温湿度 2s 缓变正常（模拟数据）**
+- **DHT11 真机接入流程（硬件到货后）**：接线 DATA→PD3（裸传感器需 4.7~10K 上拉，PD3 已配内部上拉）→ `SENSOR_SIMULATE` 改 0 重编译 → Step4 一并闭环
+
+### 2026-12-07（Step15：cJSON 封包）
+- 用户确认 RJ45 方案：板载 LAN8720A(U8)+RJ45(J5)，RMII，nRST=PE2，B1 拨码决定 PA1 归属（REF_CLK ↔ ESP8266 RX 互斥）。B1 本来就 ON ✅；PA2 MDIO 与 485_TX 同节点（将来 Step5/6 启用时错峰）；Cat6 向下兼容 10/100M 可用
+- 用户放置 cJSON v1.7.19（Middlewares/cJSON/）；IDE 红色报错属索引假告警
+- 新建 `App/app_pack.h/.c`：app_pack_sensor_json() → `{"id":"<seq>","params":{"temp":"25.5","humi":"56.0"}}`（OneNET 物模型风格）；cJSON 钩子挂 FreeRTOS 堆（**cJSON_InitHooks**，pvPortMalloc/vPortFree）；数值字符串承载规避 %g 浮点 printf；app_pack_validate() 回读自检
+- ✅ **板验通过：串口每 2s 一条合法 JSON，与屏显一致，心跳稳定**
+
+### 2026-12-07（StepE：以太网上行 LAN8720+LwIP→电脑）
+- CubeMX（用户配）：ETH RMII+NVIC5、PE2=ETH_RESET、LwIP(DHCP关/静态 192.168.0.10/24、MEM_SIZE=4096、Driver_PHY=LAN8742)；TX 三脚默认误分 PB11/12/13，改回板级真实 PG11/PG13/PG14
+- 生成：LWIP/App+Target、Middlewares/Third_Party/LwIP、Drivers/BSP/Components/lan8742；NO_SYS=1 raw API
+- **内存收紧**：①lwipopts.h USER CODE：PBUF_POOL_SIZE=4(默认16≈25KB)/BUFSIZE=1500/LWIP_TCP=0 ②ethernetif.c `ETH_RX_BUFFER_CNT` 12→4（模板默认 12≈18.8KB RX 池；**不在 USER CODE 区，重生成覆盖回 12 必须重改**）③PHY_PRE_CONFIG 显式 LAN8742.DevAddr=0x00（PHYAD0 接地；链路不通改 0x01）
+- 新建 App/app_udp.h/.c：vNetTask（512字 prio2）10ms 调 MX_LWIP_Process() + 队列取最新→JSON→udp_sendto 192.168.0.1:8080；首包 ARP 解析延迟属正常
+- **LVGL 64KB 内核堆挪 CCM**（lv_conf.h：LV_ATTRIBUTE_LARGE_RAM_ARRAY=section(".ccmram")，只修饰 lv_mem.c work_mem_int；纯 CPU 访问零 DMA，CCM 限制不影响）：主 SRAM 94%→**45%**
+- 编译通过：**Flash 284.7KB(+.ccmram 64KB 计入共 351KB)/1MB；主 SRAM bss+data 57.9KB/128KB（45%）；CCM 64KB 满载**
+- CubeIDE 事故与恢复：误点 Restore Defaults 清掉手动 include（FreeRTOS/BSP/App/cJSON/LV_CONF_INCLUDE_SIMPLE），.cproject 已由 AI 直接修复四处；Source Location 未受影响
+- **agents.md 反复"丢失"真相**：该文件在 Step11 时代被 git 提交后从未更新，历次"还原"= git restore/discard 打回 HEAD 旧版；对策=每次板验后及时提交，正式副本存 D:\STM32F407ZGT6\IoTEdgeGateway_AGENTS副本.md
+- ⏳ 板验步骤：PC 网卡手动 192.168.0.1/255.255.255.0 → UDP 助手监听 8080 → 板插网线复位 → 串口 [UDP] netif up: 192.168.0.10 → 电脑每 2s 收 JSON
+
 ---
 
 ## 资源备忘
 
 - Flash 1MB / 主 SRAM 128KB / CCM 64KB / 外部 SRAM 1MB / W25Q128 16MB
-- 当前占用：Flash ~19.4KB，bss ~36.6KB（其中 FreeRTOS 堆 32KB）
-- 浮点 printf 需链接器加 `-u _printf_float`（未加，当前代码全整数输出）
+- 当前占用：Flash text 284.7KB（+.ccmram 初值 64KB 共 351KB/1MB）；主 SRAM bss+data 57.9KB/128KB（45%，LVGL 堆已挪 CCM）；CCM 64KB 满载（LVGL 堆）；外部 SRAM 绘制缓冲 51KB
+- 浮点 printf 需链接器加 `-u _printf_float`（未加，全整数输出；cJSON 数值用字符串规避）
 - TF 卡（SDIO）启用前需将时钟树 PLL /Q 改为 7 → 48MHz
-- 剩余步骤：8 LCD/FSMC → 9 触摸 → 10 外部 SRAM → 11 LVGL → 12 任务骨架 → 13 MN316 上云 → 14 ESP8266 → 15 cJSON → 16 断网续传 → 17 IWDG/OTA → 18 验收
+- 以太网：LAN8720 RMII（PG11/13/14=TX 组），B1=ON；B1=ON 时 ESP8266（PA1）互斥挂起；PA2 MDIO 与 485_TX 同节点（Step5/6 启用时错峰）
+- **agents.md 是 git 跟踪文件（小写文件名）**：每次板验通过后随代码一并提交，防止 git restore 打回旧版；正式副本 D:\STM32F407ZGT6\IoTEdgeGateway_AGENTS副本.md
+- 剩余步骤：StepE 板验 → 13 MN316 上OneNET → 15b MQTT 接入 → 16 断网续传(TF卡FatFS) → 17 IWDG/OTA → 18 验收；Step5/6 挂起等 RS485，Step14 挂起（B1 互斥）

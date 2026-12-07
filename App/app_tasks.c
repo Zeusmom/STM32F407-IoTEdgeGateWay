@@ -20,6 +20,7 @@
 #include "gui_home.h"
 #include "app_msg.h"
 #include "app_pack.h"
+#include "app_udp.h"
 #include "queue.h"
 #include "main.h"
 #include <string.h>
@@ -379,6 +380,7 @@ static const app_task_def_t s_task_table[] =
     /* fn            name       stack  prio */
     { vKeyTask,     "key",     512,   2 },   /* 需容纳 log_printf/vsnprintf */
     { vSensorTask,  "sensor",  512,   2 },
+    { vNetTask,     "net",     512,   2 },   /* StepE：UDP 上行 + LwIP 轮询（raw API 单任务访问） */
     { vGuiTask,     "gui",    2048,   1 },   /* LVGL：调用链深 + 绘制局部量，8KB 栈 */
 };
 
