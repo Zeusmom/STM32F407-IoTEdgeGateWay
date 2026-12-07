@@ -17,6 +17,7 @@ $common = @("-mcpu=cortex-m4","-mthumb","-mfpu=fpv4-sp-d16","-mfloat-abi=hard",
   "-I$proj\Drivers\CMSIS\Include",
   "-I$proj\FreeRTOS\Inc",
   "-I$proj\Middlewares\LVGL",
+  "-I$proj\Middlewares\cJSON",
   "-Og","-Wall","-fdata-sections","-ffunction-sections","-g3")
 
 $sources = @()
@@ -27,6 +28,7 @@ $sources += Get-ChildItem "$proj\Drivers" -Recurse -Filter "*.c" | Select-Object
 $sources += Get-ChildItem "$proj\FreeRTOS\Src" -Filter "*.c" | Select-Object -ExpandProperty FullName
 $sources += Get-ChildItem "$proj\Middlewares\LVGL\src" -Recurse -Filter "*.c" | Select-Object -ExpandProperty FullName
 $sources += Get-ChildItem "$proj\Middlewares\LVGL" -Filter "*.c" | Select-Object -ExpandProperty FullName
+$sources += Get-ChildItem "$proj\Middlewares\cJSON" -Filter "*.c" | Select-Object -ExpandProperty FullName
 
 $objs = @()
 $i = 0

@@ -1,5 +1,7 @@
 # CubeIDE 构建产物
 Debug/
+.codebuddy/build_obj/
+.codebuddy/build_out/
 
 # IDE 本地配置（可选保留，按需放开）
 .metadata/

@@ -18,6 +18,9 @@
 #include "lv_port_disp.h"
 #include "lv_port_indev.h"
 #include "gui_home.h"
+#include "app_msg.h"
+#include "app_pack.h"
+#include "queue.h"
 #include "main.h"
 #include <string.h>
 
@@ -28,12 +31,20 @@ extern volatile uint32_t g_tim7_1ms;   /* TIM7 1ms 计数（main.c 定义） */
 /* SRAM 走马灯自检会重写全部 1MB（含 LVGL 堆区），GUI 任务必须等它结束 */
 volatile uint8_t g_sram_test_done = 0;
 
+/* 传感器采样序号（随 sensor_msg_t.seq 投递，供丢帧诊断） */
+static uint32_t s_sensor_seq = 0;
+
 /* ============================ 日志策略（调试降噪） ======================== */
 /* 周期性日志改为"状态变化立即打印 + 相同状态按间隔提醒"，避免刷屏淹没调试信息 */
 #define LOG_HEARTBEAT_SEC    10u   /* 心跳间隔秒数；0=完全关闭 */
 #define LOG_DHT11_SAME_SEC   30u   /* DHT11 相同结果重复提醒间隔秒；0=只报变化 */
 #define LOG_TOUCH_ECHO       1     /* 触摸坐标回显；0=静默（校准提示不受影响） */
 #define GUI_BOOT_LOG         0     /* GUI 启动四步插桩日志；定位问题时改 1 */
+
+/* ====================== 传感器数据源选择（Step12） ======================== */
+/* 1=模拟温湿度（DHT11 硬件未到货，验证 队列→上屏 本地闭环）
+ * 0=真实 DHT11 采样（硬件到货后改 0 即切回，Step4 一并板验闭环） */
+#define SENSOR_SIMULATE      1
 
 /* ============================ 按键 + 心跳任务 ============================= */
 /* 10ms 周期扫描（key_scan 内部消抖），KEY0~2 翻转 LED0~2，KEY3 翻转蜂鸣器；
@@ -137,19 +148,39 @@ static void storage_selftest(void)
 }
 
 /* ============================ DHT11 采样任务 ============================== */
-/* 每 2s 采样一次（DHT11 要求采样间隔 ≥1s），上电先延时 1.5s 等传感器稳定。 */
+/* 每 2s 采样一次（DHT11 要求采样间隔 ≥1s），上电先延时 1.5s 等传感器稳定。
+ * Step12：采样结果封装成 sensor_msg_t 投入 xQueueSensor，与 GUI/上云解耦；
+ * SENSOR_SIMULATE=1 时发模拟缓变温湿度（DHT11 未到货，先验证上屏闭环）。 */
+#if SENSOR_SIMULATE
+static void sensor_simulate(sensor_msg_t *msg)
+{
+    /* 60s 一循环的缓变：temp 25.0~27.9C，humi 50~59 %RH，步进与 DHT11 分辨率一致 */
+    uint32_t t = ((uint32_t)xTaskGetTickCount() / 1000u) % 60u;
+    msg->valid    = 1;
+    msg->temp_int = (int16_t)(25 + t / 10);
+    msg->temp_dec = (uint8_t)((t % 10) * 1);        /* 0~9，0.1C 步进 */
+    msg->humi_int = (int16_t)(50 + t / 10);
+    msg->humi_dec = (uint8_t)((t % 10) * 1);
+}
+#endif
+
 static void vSensorTask(void *pvParameters)
 {
-    dht11_data_t d;
+    QueueHandle_t q = (QueueHandle_t)app_sensor_queue();
+    sensor_msg_t  msg;
+    dht11_data_t  d;
     /* 降噪：状态/数值变化立即打印；不变时按 LOG_DHT11_SAME_SEC 提醒一次 */
     uint8_t  last_ret = 0xFF;
     uint8_t  last_temp = 0xFF, last_humi = 0xFF;
     uint32_t last_print_tick = 0;
+    uint32_t q_drop = 0;
+    static char json[APP_PACK_JSON_SIZE];   /* 封包输出缓冲（静态，不占栈） */
 
     if (dht11_init() != 0)
     {
         log_printf("[DHT11] DWT init failed\r\n");
     }
+    app_pack_init();   /* Step15：cJSON 钩子挂 FreeRTOS 堆 */
 
     storage_selftest();   /* Step7：W25Q128 + AT24C02 自检（一次性） */
 
@@ -172,7 +203,46 @@ static void vSensorTask(void *pvParameters)
 
     for (;;)
     {
+#if SENSOR_SIMULATE
+        memset(&msg, 0, sizeof(msg));
+        msg.seq     = ++s_sensor_seq;
+        msg.tick_ms = (uint32_t)xTaskGetTickCount();
+        sensor_simulate(&msg);
+        uint8_t ret = DHT11_OK;
+        d.temp_int = msg.temp_int;  d.temp_dec = msg.temp_dec;
+        d.humi_int = msg.humi_int;  d.humi_dec = msg.humi_dec;
+#else
         uint8_t ret = dht11_read(&d);
+        memset(&msg, 0, sizeof(msg));
+        msg.seq     = ++s_sensor_seq;
+        msg.tick_ms = (uint32_t)xTaskGetTickCount();
+        msg.valid   = (ret == DHT11_OK);
+        msg.temp_int = d.temp_int;  msg.temp_dec = d.temp_dec;
+        msg.humi_int = d.humi_int;  msg.humi_dec = d.humi_dec;
+#endif
+
+        /* 投递（非阻塞）：满则丢弃最旧不补发，计满数便于诊断 GUI 侧积压 */
+        if (xQueueSend(q, &msg, 0) != pdPASS)
+        {
+            q_drop++;
+            if ((q_drop % 10u) == 1u)
+            {
+                log_printf("[QUEUE] sensor queue full, dropped=%lu\r\n",
+                           (unsigned long)q_drop);
+            }
+        }
+
+        /* Step15：JSON 封包 + 回读自检（payload 即将来 MQTT 上报原文） */
+        int jlen = app_pack_sensor_json(&msg, json, sizeof(json));
+        if (jlen > 0 && app_pack_validate(json) == 0)
+        {
+            log_printf("[PACK] %s\r\n", json);
+        }
+        else
+        {
+            log_printf("[PACK] build/validate FAILED (len=%d)\r\n", jlen);
+        }
+
         uint8_t changed = (ret != last_ret) ||
                           (ret == DHT11_OK && (d.temp_int != last_temp ||
                                                d.humi_int != last_humi));
@@ -211,6 +281,10 @@ static void vSensorTask(void *pvParameters)
  * 校准参数无效时 lv_port_indev_init 内部自动进五点校准（屏上黄十字）。 */
 static void vGuiTask(void *pvParameters)
 {
+    QueueHandle_t q = (QueueHandle_t)app_sensor_queue();
+    sensor_msg_t  msg;
+    sensor_msg_t  last = { .valid = 0 };   /* 最近一次有效数据（valid 后才上屏） */
+
     /* 等 SRAM 走马灯自检结束：它会重写整个 1MB（含 LVGL 堆/绘制缓冲区） */
     while (g_sram_test_done == 0)
     {
@@ -240,6 +314,30 @@ static void vGuiTask(void *pvParameters)
     for (;;)
     {
         lv_timer_handler();               /* LVGL 任务处理（刷新/输入/动画） */
+
+        /* 非阻塞收队列：一次排空，只留最新值（积压时旧帧不重复刷屏）。
+         * LVGL 单任务模型：lv_* 调用只在本任务，队列只是数据搬运不碰 lv。 */
+        while (xQueueReceive(q, &msg, 0) == pdTRUE)
+        {
+            if (msg.valid)
+            {
+                last = msg;
+            }
+        }
+        if (last.valid)
+        {
+            /* 值变化才刷新（lv_label_set_text 无内部去重，避免无效重绘） */
+            static int last_ti = -1, last_td = -1, last_hi = -1, last_hd = -1;
+            if (last.temp_int != last_ti || last.temp_dec != last_td ||
+                last.humi_int != last_hi || last.humi_dec != last_hd)
+            {
+                last_ti = last.temp_int;  last_td = last.temp_dec;
+                last_hi = last.humi_int;  last_hd = last.humi_dec;
+                gui_home_update_sensor(last.temp_int, last.temp_dec,
+                                       last.humi_int, last.humi_dec);
+            }
+        }
+
         vTaskDelay(pdMS_TO_TICKS(5));     /* 配合 LV_DISP_DEF_REFR_PERIOD=30ms */
     }
 }
@@ -286,6 +384,8 @@ static const app_task_def_t s_task_table[] =
 
 void app_tasks_create(void)
 {
+    app_msg_init();   /* 消息队列先于任务创建（sensor/gui 任务都要取句柄） */
+
     for (uint32_t i = 0; i < sizeof(s_task_table) / sizeof(s_task_table[0]); i++)
     {
         BaseType_t r = xTaskCreate(s_task_table[i].fn, s_task_table[i].name,

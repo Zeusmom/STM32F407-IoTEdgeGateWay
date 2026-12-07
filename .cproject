@@ -59,6 +59,7 @@
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/Middlewares/LVGL/src}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/IoTEdgeGateway/Middlewares/LVGL}&quot;"/>
 									<listOptionValue builtIn="false" value="../LV_CONF_INCLUDE_SIMPLE"/>
+									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/IoTEdgeGateway/Middlewares/cJSON}&quot;"/>
 								</option>
 								<inputType id="com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.c.compiler.input.c.697389890" superClass="com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.c.compiler.input.c"/>
 							</tool>
@@ -91,6 +92,7 @@
 						<entry flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="Drivers"/>
 						<entry flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="FreeRTOS"/>
 						<entry flags="VALUE_WORKSPACE_PATH" kind="sourcePath" name="Middlewares/LVGL"/>
+						<entry flags="VALUE_WORKSPACE_PATH" kind="sourcePath" name="Middlewares/cJSON"/>
 					</sourceEntries>
 				</configuration>
 			</storageModule>
@@ -149,6 +151,7 @@
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/Middlewares/LVGL/src}&quot;"/>
 									<listOptionValue builtIn="false" value="/IoTEdgeGateway/Middlewares/LVGL"/>
 									<listOptionValue builtIn="false" value="../LV_CONF_INCLUDE_SIMPLE"/>
+									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/IoTEdgeGateway/Middlewares/cJSON}&quot;"/>
 								</option>
 								<inputType id="com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.c.compiler.input.c.365978042" superClass="com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.c.compiler.input.c"/>
 							</tool>
