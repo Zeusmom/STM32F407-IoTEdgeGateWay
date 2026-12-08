@@ -13,6 +13,10 @@
   *  - 日志降噪：成功每 10 条打 1 条，错误立即打
   * ******************************************************************************
   */
+#include "app_config.h"
+
+#if APP_NET_ETH          /* 以太网通道关闭时不参与编译（当前走 ESP8266） */
+
 #include "app_udp.h"
 #include "app_msg.h"
 #include "app_pack.h"
@@ -107,3 +111,5 @@ void vNetTask(void *pvParameters)
         vTaskDelay(pdMS_TO_TICKS(NET_POLL_MS));
     }
 }
+
+#endif /* APP_NET_ETH */

@@ -1,0 +1,38 @@
+/**
+  ******************************************************************************
+  * @file    app_cloud.h
+  * @brief   ESP8266 WiFi 上云任务（AT + 手搓 MQTT，替代原 vNetTask）
+  ******************************************************************************
+  */
+#ifndef APP_CLOUD_H
+#define APP_CLOUD_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* 供 GUI 显示的上云状态 */
+typedef enum
+{
+    APP_CLOUD_BOOT = 0,
+    APP_CLOUD_WIFI,
+    APP_CLOUD_TCP,
+    APP_CLOUD_MQTT,
+    APP_CLOUD_ONLINE,
+    APP_CLOUD_RETRY,
+} app_cloud_state_t;
+
+/* WiFi 上云任务：探测 -> 连 WiFi -> 连 TCP -> MQTT 连接/订阅 -> 周期上报 */
+void vCloudTask(void *pvParameters);
+
+/* 当前上云状态（任意任务可读，供 GUI 刷新） */
+app_cloud_state_t app_cloud_get_state(void);
+
+/* 最近一次拿到的本机 IP（未连上时为空串） */
+const char *app_cloud_ip(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* APP_CLOUD_H */

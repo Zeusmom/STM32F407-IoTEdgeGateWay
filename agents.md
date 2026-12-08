@@ -30,13 +30,14 @@
 | **Step15b** | **MQTT 客户端骨架（LwIP mqtt.c→PC mosquitto）** | ✅ 板验通过（上行 post 2s 一条进 broker、下行 set 命令板子串口回显）；Step13 接 OneNET 只改 app_mqtt.c 顶部宏 |
 | **Step4 补** | **DHT11 真机接入** | ✅ 板验通过：P8/P9 均为母座且引脚序不合 → 改用 P12 排针 PA15（Label `DHT11_TEMP`）+ 杜邦线，`SENSOR_SIMULATE=0` |
 | **Step13-MN316** | **NB-IoT 上云（AT 状态机 + 欣旭云 MQTT）** | ⏸ **挂起（未板验完成，代码存 `wip/mn316-att` 分支）**：网络段 AT→CSQ 全通，MQTT_CONN 未验证通过 |
-| **Step14-ESP8266** | **WiFi 上云（UART4 PA0/PA1）** | 🔜 **下一步（从 master 干净基线起步）**；B1 须拨 OFF 停用以太网 |
+| **Step14-ESP8266** | **WiFi 上云（USART6 PC6/PC7 + AT + 手搓 MQTT）** | ✅ 板验通过：WiFi→TCP→MQTT→上下行全通（PC mosquitto 收 `edge/property/post`、下发 `edge/property/set` 板端回显）；GUI cloud 状态行待本次烧录确认 |
 
 架构现状：
 - `BSP/`：bsp_gpio、bsp_uart、bsp_dht11、bsp_spi1_w25q、bsp_i2c_at24c02、bsp_lcd、bsp_touch、bsp_sram
-- `Middlewares/`：FreeRTOS（手动集成）、LVGL（8.3.11，内核堆 64KB 已挪 CCM）、cJSON（v1.7.19）、Third_Party/LwIP（2.1.2 NO_SYS=1）
-- `LWIP/`：App(lwip.c) + Target(ethernetif/lwipopts)
-- `App/`：app_tasks（key/sensor/net 512字 prio2 + gui 2048字 prio1）+ app_msg（sensor_msg_t+xQueueSensor）+ app_pack（cJSON 封包）+ app_udp（UDP 上行）+ gui_home（首屏 UI）
+- `Middlewares/`：FreeRTOS（手动集成）、LVGL（8.3.11，内核堆 64KB 已挪 CCM）、cJSON（v1.7.19）；LwIP 已随以太网通道移除
+- `LWIP/`：已删除（以太网 StepE/15b 代码保留在 git 历史；`app_udp.c`/`app_mqtt.c` 用 `#if APP_NET_ETH` 留档）
+- `BSP/` 新增 `bsp_esp8266`（USART6 单字节中断 + 1024B 环形缓冲 + AT/+IPD 分帧 + CIPSEND）
+- `App/`：app_tasks（key/sensor/cloud 512/512/1024字 prio2 + gui 2048字 prio1）+ app_msg + app_pack + app_cloud（WiFi 上云状态机）+ gui_home（含 cloud 状态行）
 - `main.c`：TIM7 回调里 g_tim7_1ms++ + app_lvgl_tick_1ms()（lv_tick_inc(1)）
 - 已知踩坑：任务栈 128 字装不下 log_printf（vsnprintf+缓冲）→ 栈溢出静默失效；已改 512 字 + `configCHECK_FOR_STACK_OVERFLOW=2` + 溢出钩子
 
@@ -238,15 +239,30 @@
 
 ---
 
+### 2026-12-08（Step14 ESP8266 WiFi 上云：板验通过）
+
+- **路线修正**：原计划 UART4(PA0/PA1) → 改 **USART6(PC6/PC7)**。原因：P13 的 CH_PD 与 PF14(FSMC_A8) 同网络，SRAM/LCD 刷屏会翻转 A8 把模块复位；USART6 座(URAT6-TTL)独立，与 SRAM/PA1/B1 全解耦。
+- **接线（8 脚模块 3V3/RST/EN/TX/RX/IO0/IO2/GND）**：USART6 的 3V3/GND/TX/RX 四线；**EN 必须接 3.3V**（P7 排针另取）；RST 悬空；**IO0/IO2 悬空**（IO0 拉低会进下载模式）；模块只能 3.3V。
+- **代码**：
+  - 新增 `BSP/bsp_esp8266`：USART6 单字节中断 + 1024B 环形缓冲；AT 行解析 + `+IPD,<len>:` 分帧；**普通模式 AT+CIPSEND（非透传）**，AT 随时可响应，下行分帧明确。
+  - 新增 `App/app_cloud`：`PROBE→WIFI→TCP→MQTT→SUB→ONLINE` 状态机，手搓 MQTT CONNECT/SUBSCRIBE/PUBLISH/PINGREQ，20s 心跳，失败 5s 退避、连续 3 次 `AT+RST`；QoS0。
+  - `app_tasks`：`vNetTask`→`vCloudTask`（1024 字 prio2）；`app_udp.c`/`app_mqtt.c` 用 `#if APP_NET_ETH` 留档；build.ps1 去掉 LwIP；`.cproject` 补回 LVGL/cJSON 源目录。
+  - `app_secrets.h` 加 `.gitignore`，新增 `app_secrets.example.h` 模板。
+  - `gui_home`：新增 cloud 状态行（WiFi/TCP/MQTT/online+IP/retry，待本次烧录确认）。
+- **板验结果**：PC mosquitto（`D:\File\Mosquitto`，`listener 1883`+`allow_anonymous true`）收到 `edge/property/post` 每 2s JSON；`mosquitto_pub -t edge/property/set` 板端 `[CLOUD] rx ...` 回显；日志 `AT version:1.7.4.0 → [WIFI] connected → [TCP] connected → connack ok → online`。
+- **坑（重要）**：CubeMX 两次重新生成都把 **`Middlewares/LVGL`、`Middlewares/cJSON` 整目录删除**，同时清掉 `.cproject` 的 sourcePath。恢复：`git checkout -- Middlewares/LVGL Middlewares/cJSON Middlewares/lvgl.mk`，再补 `.cproject` 两个 sourcePath。**以后每次 CubeMX 生成后必须先查这两处**。
+- **编译**：text 267020B / data 66192B（含 CCM 64KB）/ bss 41312B，0 警告。
+- **下一步**：Step16 断网续传（TF 卡 FatFS）→ Step17 IWDG/OTA → Step18 验收。
+
 ## 资源备忘
 
 - Flash 1MB / 主 SRAM 128KB / CCM 64KB / 外部 SRAM 1MB / W25Q128 16MB
-- 当前占用：Flash text 314.3KB/1MB（31%，-Og；TCP+MQTT 已启用）；主 SRAM bss+data ~59KB/128KB（46%，LVGL 堆已挪 CCM）；CCM 64KB 满载（LVGL 堆）；外部 SRAM 绘制缓冲 51KB
+- 当前占用（Step14，GCC `-Og`）：Flash text 267.0KB + CCM 64KB 加载镜像；主 SRAM bss+data ~41.9KB/128KB（33%）；CCM 64KB 满载（LVGL 堆）；外部 SRAM 绘制缓冲 51KB；LwIP 移除后比 Step15b 少约 48KB Flash
 - 浮点 printf 需链接器加 `-u _printf_float`（未加，全整数输出；cJSON 数值用字符串规避）
 - TF 卡（SDIO）启用前需将时钟树 PLL /Q 改为 7 → 48MHz
-- 以太网：LAN8720 RMII（PG11/13/14=TX 组），B1=ON；B1=ON 时 ESP8266（PA1）互斥挂起；PA2 MDIO 与 485_TX 同节点（Step5/6 启用时错峰）
-- **DHT11**：数据脚 **PA15**（P12 排针 pin21，CubeMX Label `DHT11_TEMP`），P8 专用座(PD3)弃用；无板载上拉，靠 GPIO 内部上拉/模块自带 4.7K；`SENSOR_SIMULATE=0`；**每次 CubeMX 重新生成后必须把 `LWIP/Target/ethernetif.c` 的 `ETH_RX_BUFFER_CNT` 从 12U 改回 4U**
+- 以太网：**Step14 起停用**（CubeMX ETH/LwIP 已关，LwIP 源码已删）；如恢复走 git 历史，注意 PA1 仍由 B1 在 U4_RX 与 RMII_REF_CLK 间二选一
+- **DHT11**：数据脚 **PA15**（P12 排针 pin21，CubeMX Label `DHT11_TEMP`），P8 专用座(PD3)弃用；无板载上拉，靠 GPIO 内部上拉/模块自带 4.7K；`SENSOR_SIMULATE=0`
 - **agents.md 是 git 跟踪文件（小写文件名）**：每次板验通过后随代码一并提交，防止 git restore 打回旧版；正式副本 D:\STM32F407ZGT6\IoTEdgeGateway_AGENTS副本.md
-- 剩余步骤：**14 ESP8266 上云（UART4 PA0/PA1，B1 须拨 OFF 停用以太网；CH_PD 直连 3.3V 勿接 PF14，因 FSMC 刷屏会翻转该地址线误复位模块）** → 16 断网续传(TF卡FatFS) → 17 IWDG/OTA → 18 验收；Step5/6 挂起等 RS485；Step13 MN316 挂起（代码在 `wip/mn316-att` 分支，`MQTT_CONN` 未通）
+- 剩余步骤：**16 断网续传(TF卡FatFS，SDIO 前先把 PLL /Q 改 7 → 48MHz)** → 17 IWDG/OTA → 18 验收；Step5/6 挂起等 RS485；Step13 MN316 挂起（代码在 `wip/mn316-att` 分支，`MQTT_CONN` 未通）
 - **MN316 硬件认知（`wip/mn316-att` 分支，2026-12-08 实测）**：XXWLNB_MN316 带底板，固件 `MN316-DBRD-MBRH1S02`，**NB-IoT 非 Cat.1**，峰值 0.5A 非 2A，VIN 3.3~7V 可吃 5V；4 线接板载 URAT6-TTL 座（VIN→3V3、GND→GND、TXD→PC7/RX、RXD→PC6/TX）；**手动设 APN 会拆掉模块已激活的 PDP 上下文致 AT 无响应**；NB 卡是运营商内网地址，无法连电脑本地、无法被入站连接
-- **无线方案注意**：MN316(NB-IoT) 与 ESP8266(WiFi) 是两条独立上行通道；**PA1 由 B1 拨码在 U4_RX(ESP8266) 与 RMII_REF_CLK(以太网) 间二选一**，接 ESP8266 须 B1=OFF 并将 `APP_ETH_ENABLE` 改 0
+- **无线方案注意**：MN316(NB-IoT) 与 ESP8266(WiFi) 是两条独立上行通道；Step14 起 ESP8266 改走 **USART6(PC6/PC7)**，与 PA1/B1/以太网彻底解耦；通道选择宏为 `APP_NET_ETH`（`app_config.h`，当前 0）

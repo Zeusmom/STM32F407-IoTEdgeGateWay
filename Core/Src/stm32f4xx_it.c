@@ -61,9 +61,9 @@ void fault_dump(uint32_t *stack, uint32_t exc_lr);
 /* USER CODE END 0 */
 
 /* External variables --------------------------------------------------------*/
-extern ETH_HandleTypeDef heth;
 extern TIM_HandleTypeDef htim7;
 extern UART_HandleTypeDef huart1;
+extern UART_HandleTypeDef huart6;
 extern TIM_HandleTypeDef htim6;
 
 /* USER CODE BEGIN EV */
@@ -259,17 +259,17 @@ void TIM7_IRQHandler(void)
 }
 
 /**
-  * @brief This function handles Ethernet global interrupt.
+  * @brief This function handles USART6 global interrupt.
   */
-void ETH_IRQHandler(void)
+void USART6_IRQHandler(void)
 {
-  /* USER CODE BEGIN ETH_IRQn 0 */
+  /* USER CODE BEGIN USART6_IRQn 0 */
 
-  /* USER CODE END ETH_IRQn 0 */
-  HAL_ETH_IRQHandler(&heth);
-  /* USER CODE BEGIN ETH_IRQn 1 */
+  /* USER CODE END USART6_IRQn 0 */
+  HAL_UART_IRQHandler(&huart6);
+  /* USER CODE BEGIN USART6_IRQn 1 */
 
-  /* USER CODE END ETH_IRQn 1 */
+  /* USER CODE END USART6_IRQn 1 */
 }
 
 /* USER CODE BEGIN 1 */

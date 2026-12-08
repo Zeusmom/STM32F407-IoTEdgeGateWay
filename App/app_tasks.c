@@ -20,7 +20,7 @@
 #include "gui_home.h"
 #include "app_msg.h"
 #include "app_pack.h"
-#include "app_udp.h"
+#include "app_cloud.h"
 #include "main.h"
 #include <string.h>
 
@@ -326,6 +326,22 @@ static void vGuiTask(void *pvParameters)
             }
         }
 
+        /* 上云状态：状态或 IP 变化才刷新 */
+        {
+            static int  last_cs = -1;
+            static char last_ip[20] = "";
+            app_cloud_state_t cs = app_cloud_get_state();
+            const char *ip = app_cloud_ip();
+
+            if ((int)cs != last_cs || strcmp(ip, last_ip) != 0)
+            {
+                last_cs = (int)cs;
+                strncpy(last_ip, ip, sizeof(last_ip) - 1u);
+                last_ip[sizeof(last_ip) - 1u] = '\0';
+                gui_home_update_cloud(cs, last_ip);
+            }
+        }
+
         vTaskDelay(pdMS_TO_TICKS(5));     /* 配合 LV_DISP_DEF_REFR_PERIOD=30ms */
     }
 }
@@ -367,7 +383,7 @@ static const app_task_def_t s_task_table[] =
     /* fn            name       stack  prio */
     { vKeyTask,     "key",     512,   2 },   /* 需容纳 log_printf/vsnprintf */
     { vSensorTask,  "sensor",  512,   2 },
-    { vNetTask,     "net",     512,   2 },   /* StepE：UDP 上行 + LwIP 轮询（raw API 单任务访问） */
+    { vCloudTask,   "cloud",  1024,   2 },   /* Step14：ESP8266 AT + 手搓 MQTT（USART6） */
     { vGuiTask,     "gui",    2048,   1 },   /* LVGL：调用链深 + 绘制局部量，8KB 栈 */
 };
 

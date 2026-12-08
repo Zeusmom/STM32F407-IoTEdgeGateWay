@@ -9,6 +9,10 @@
   *  调用约束：只能在 vNetTask（跑 MX_LWIP_Process 的任务）调用。
   * ******************************************************************************
   */
+#include "app_config.h"
+
+#if APP_NET_ETH          /* 以太网通道关闭时不参与编译（当前走 ESP8266） */
+
 #include "app_mqtt.h"
 #include "lwip/apps/mqtt.h"
 #include "lwip/inet.h"
@@ -213,3 +217,5 @@ void app_mqtt_step(void)
             break;
     }
 }
+
+#endif /* APP_NET_ETH */
