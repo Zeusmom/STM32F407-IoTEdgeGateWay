@@ -31,6 +31,7 @@
 | **Step4 补** | **DHT11 真机接入** | ✅ 板验通过：P8/P9 均为母座且引脚序不合 → 改用 P12 排针 PA15（Label `DHT11_TEMP`）+ 杜邦线，`SENSOR_SIMULATE=0` |
 | **Step13-MN316** | **NB-IoT 上云（AT 状态机 + 欣旭云 MQTT）** | ⏸ **挂起（未板验完成，代码存 `wip/mn316-att` 分支）**：网络段 AT→CSQ 全通，MQTT_CONN 未验证通过 |
 | **Step14-ESP8266** | **WiFi 上云（USART6 + AT + 手搓 MQTT + 巴法云）** | ✅ 板验通过：本机 mosquitto 与 **巴法云 `mqtt.bemfa.com:9501`** 均打通；主题 `DEMOTEST` 上行 `/up`、下行 `/set`；GUI 绿色显示 `cloud: mqtt.bemfa.com`；10s 上报（免费版约 10 条/分钟） |
+| **Step14c-远程控制** | **巴法云下行命令解析** | ✅ 板验通过：`led`/`beep`/`interval` + 纯文本 `on/off`；修复 payload 未跳过主题、兼容控制台 `"{""cmd"":...}"` 转义格式 |
 
 架构现状：
 - `BSP/`：bsp_gpio、bsp_uart、bsp_dht11、bsp_spi1_w25q、bsp_i2c_at24c02、bsp_lcd、bsp_touch、bsp_sram
@@ -258,17 +259,22 @@
   - 旧 socket 误判修复：ESP 不随 MCU 复位，`AT+CIPCLOSE` 会回 `CLOSED`。probe 顺序改为 **CIPCLOSE → CIPMODE=0 → CWMODE=1 → CIPMUX=0**（已连接时 CIPMUX 会失败）；并在 CIPCLOSE / CIPSTART 成功后 / SUBACK 后三处清 `s_link_lost`。
   - GUI 用 `app_cloud_host()` 显示 broker，本机 IP 只留在串口日志。
   - 编译：text 267196B / data 66192B / bss 41328B，0 警告。
-- **下一步**：Step16 断网续传（TF 卡 FatFS）→ Step17 IWDG/OTA → Step18 验收。
+- **Step14c 下行命令（同日板验通过）**：
+  - `handle_publish()` 原来算完主题长度没执行 `pos += tl`，payload 从主题开头算起（日志出现 `DEMOTEST"{""cmd""...`）；已修。
+  - 巴法云控制台会把 JSON 再包一层引号并双写内部引号（`"{""cmd"":""led"",""val"":1}"`），`cloud_cmd_unescape()` 在首次解析失败后剥外层引号并把 `""` 还原为 `"`。
+  - 支持：`{"cmd":"led","val":1}`、`{"cmd":"beep"}`、`{"cmd":"interval","val":30}`（10~300s）、纯文本 `on/off`；LED0=PE3 低电平亮，BEEP=PG7 高电平响 200ms。
+  - 编译：text 268180B / data 66196B / bss 41324B，0 警告。
+- **下一步**：Step16 断网续传（优先板载 W25Q128；TF 卡到货后再加 FatFS 版本）→ Step17 IWDG/OTA → Step18 验收。
 
 ## 资源备忘
 
 - Flash 1MB / 主 SRAM 128KB / CCM 64KB / 外部 SRAM 1MB / W25Q128 16MB
-- 当前占用（Step14b，GCC `-Og`）：Flash text 267.2KB + CCM 64KB 加载镜像；主 SRAM bss+data ~41.9KB/128KB（33%）；CCM 64KB 满载（LVGL 堆）；外部 SRAM 绘制缓冲 51KB；LwIP 移除后比 Step15b 少约 48KB Flash
+- 当前占用（Step14c，GCC `-Og`）：Flash text 268.2KB + CCM 64KB 加载镜像；主 SRAM bss+data ~41.9KB/128KB（33%）；CCM 64KB 满载（LVGL 堆）；外部 SRAM 绘制缓冲 51KB；LwIP 移除后比 Step15b 少约 48KB Flash
 - 浮点 printf 需链接器加 `-u _printf_float`（未加，全整数输出；cJSON 数值用字符串规避）
 - TF 卡（SDIO）启用前需将时钟树 PLL /Q 改为 7 → 48MHz
 - 以太网：**Step14 起停用**（CubeMX ETH/LwIP 已关，LwIP 源码已删）；如恢复走 git 历史，注意 PA1 仍由 B1 在 U4_RX 与 RMII_REF_CLK 间二选一
 - **DHT11**：数据脚 **PA15**（P12 排针 pin21，CubeMX Label `DHT11_TEMP`），P8 专用座(PD3)弃用；无板载上拉，靠 GPIO 内部上拉/模块自带 4.7K；`SENSOR_SIMULATE=0`
 - **agents.md 是 git 跟踪文件（小写文件名）**：每次板验通过后随代码一并提交，防止 git restore 打回旧版；正式副本 D:\STM32F407ZGT6\IoTEdgeGateway_AGENTS副本.md
-- 剩余步骤：**16 断网续传(TF卡FatFS，SDIO 前先把 PLL /Q 改 7 → 48MHz)** → 17 IWDG/OTA → 18 验收；Step5/6 挂起等 RS485；Step13 MN316 挂起（代码在 `wip/mn316-att` 分支，`MQTT_CONN` 未通）
+- 剩余步骤：**16 断网续传（优先板载 W25Q128，SPI1 已板验；TF 卡到货后可加 FatFS：SDIO 前先把 PLL /Q 改 7 → 48MHz）** → 17 IWDG/OTA → 18 验收；Step5/6 挂起等 RS485；Step13 MN316 挂起（代码在 `wip/mn316-att` 分支，`MQTT_CONN` 未通）
 - **MN316 硬件认知（`wip/mn316-att` 分支，2026-12-08 实测）**：XXWLNB_MN316 带底板，固件 `MN316-DBRD-MBRH1S02`，**NB-IoT 非 Cat.1**，峰值 0.5A 非 2A，VIN 3.3~7V 可吃 5V；4 线接板载 URAT6-TTL 座（VIN→3V3、GND→GND、TXD→PC7/RX、RXD→PC6/TX）；**手动设 APN 会拆掉模块已激活的 PDP 上下文致 AT 无响应**；NB 卡是运营商内网地址，无法连电脑本地、无法被入站连接
 - **无线方案注意**：MN316(NB-IoT) 与 ESP8266(WiFi) 是两条独立上行通道；Step14 起 ESP8266 改走 **USART6(PC6/PC7)**，与 PA1/B1/以太网彻底解耦；通道选择宏为 `APP_NET_ETH`（`app_config.h`，当前 0）

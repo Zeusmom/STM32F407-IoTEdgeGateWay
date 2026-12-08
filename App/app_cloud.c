@@ -19,6 +19,8 @@
 #include "bsp_uart.h"
 #include "app_msg.h"
 #include "app_pack.h"
+#include "bsp_gpio.h"
+#include "cJSON.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <string.h>
@@ -44,6 +46,7 @@ static uint32_t s_fail_cnt = 0;
 static uint32_t s_last_pub_seq = 0;
 static uint32_t s_pub_cnt = 0;
 static uint32_t s_last_pub_ms = 0;
+static uint32_t s_pub_ms = CLOUD_PUB_MS;   /* 可被下行 interval 命令修改 */
 static uint32_t s_last_ping = 0;
 static uint8_t  s_pong = 0;
 
@@ -187,7 +190,114 @@ static int mqtt_read_packet(uint8_t *buf, int cap, uint32_t timeout_ms)
     return n;
 }
 
-/* 处理下行 PUBLISH：打印主题与载荷（后续命令解析在此扩展） */
+/* 判断下行 val 是否表示“开” */
+static int cmd_val_on(const cJSON *val)
+{
+    if (val == NULL) return 0;
+    if (cJSON_IsNumber(val)) return (val->valueint != 0);
+    if (cJSON_IsBool(val))   return cJSON_IsTrue(val);
+    if (cJSON_IsString(val))
+    {
+        return (strcmp(val->valuestring, "on") == 0 ||
+                strcmp(val->valuestring, "1") == 0);
+    }
+    return 0;
+}
+
+/* 兼容巴法云控制台的转义格式："{\"\"cmd\"\":...}" → {"cmd":...} */
+static void cloud_cmd_unescape(char *s)
+{
+    size_t n = strlen(s);
+    char *p;
+
+    if (n >= 2u && s[0] == '"' && s[n - 1u] == '"')
+    {
+        memmove(s, s + 1, n - 2u);
+        s[n - 2u] = '\0';
+    }
+    p = s;
+    while ((p = strstr(p, "\"\"")) != NULL)
+    {
+        *p = '"';
+        memmove(p + 1, p + 2, strlen(p + 2) + 1u);
+    }
+}
+
+/* 下行命令：
+ *   {"cmd":"led","val":1}        LED0 开/关
+ *   {"cmd":"beep","val":1}       蜂鸣器响 200ms
+ *   {"cmd":"interval","val":30}  上报周期改为 30s（限制 10~300s）
+ *   纯文本 "on" / "off"          直接控制 LED0
+ */
+static void cloud_handle_cmd(const char *payload, int len)
+{
+    char buf[160];
+    cJSON *root;
+    cJSON *cmd;
+    cJSON *val;
+
+    if (len <= 0) return;
+    if (len >= (int)sizeof(buf)) len = (int)sizeof(buf) - 1;
+    memcpy(buf, payload, (size_t)len);
+    buf[len] = '\0';
+
+    root = cJSON_Parse(buf);
+    if (root == NULL)
+    {
+        /* 巴法云控制台会把 JSON 再包一层引号并双写内部引号 */
+        cloud_cmd_unescape(buf);
+        root = cJSON_Parse(buf);
+    }
+    if (root == NULL)
+    {
+        if (strcmp(buf, "on") == 0)       { LED0_ON();  log_printf("[CMD] led=1\r\n"); }
+        else if (strcmp(buf, "off") == 0) { LED0_OFF(); log_printf("[CMD] led=0\r\n"); }
+        return;
+    }
+
+    cmd = cJSON_GetObjectItemCaseSensitive(root, "cmd");
+    val = cJSON_GetObjectItemCaseSensitive(root, "val");
+
+    if (cJSON_IsString(cmd) && cmd->valuestring != NULL)
+    {
+        if (strcmp(cmd->valuestring, "led") == 0)
+        {
+            if (cmd_val_on(val)) { LED0_ON();  log_printf("[CMD] led=1\r\n"); }
+            else                 { LED0_OFF(); log_printf("[CMD] led=0\r\n"); }
+        }
+        else if (strcmp(cmd->valuestring, "beep") == 0)
+        {
+            /* 缺省 val 视为响一声 */
+            if ((val == NULL) || cmd_val_on(val))
+            {
+                BEEP_ON();
+                vTaskDelay(pdMS_TO_TICKS(200));
+                BEEP_OFF();
+                log_printf("[CMD] beep\r\n");
+            }
+            else
+            {
+                BEEP_OFF();
+            }
+        }
+        else if (strcmp(cmd->valuestring, "interval") == 0 && cJSON_IsNumber(val))
+        {
+            int sec = val->valueint;
+            if (sec < 10)  sec = 10;    /* 巴法云免费版约 10 条/分钟（含心跳） */
+            if (sec > 300) sec = 300;
+            s_pub_ms = (uint32_t)sec * 1000u;
+            log_printf("[CMD] interval=%ds\r\n", sec);
+        }
+        else
+        {
+            log_printf("[CMD] unknown\r\n");
+        }
+    }
+
+    cJSON_Delete(root);
+}
+
+/* 处理下行 PUBLISH：打印主题与载荷，并执行命令 */
 static void handle_publish(const uint8_t *pkt, int n)
 {
     int pos = 1;
@@ -205,12 +315,15 @@ static void handle_publish(const uint8_t *pkt, int n)
     if (pos + tl > n) return;
 
     qos = (pkt[0] >> 1) & 0x03;
+    pos += tl;                              /* 跳过主题，pos 才是 payload 起点 */
     if (qos > 0) pos += 2;                  /* 跳过 packet id */
     if (pos > n) return;
 
     log_printf("[CLOUD] rx \"%.*s\": %.*s\r\n",
                tl, (const char *)&pkt[tpos + 2],
                n - pos, (const char *)&pkt[pos]);
+
+    cloud_handle_cmd((const char *)&pkt[pos], n - pos);
 }
 
 /* ============================ 各阶段动作 ============================== */
@@ -395,7 +508,7 @@ static int cloud_online(void)
     }
 
     /* 上行：有新采样才发（发布/订阅快照，不抢消息） */
-    if ((now - s_last_pub_ms) >= CLOUD_PUB_MS &&
+    if ((now - s_last_pub_ms) >= s_pub_ms &&
         app_sensor_fetch_latest(&msg, &s_last_pub_seq, NULL) && msg.valid)
     {
         int jl = app_pack_sensor_json(&msg, s_json, sizeof(s_json));
@@ -547,7 +660,7 @@ void vCloudTask(void *pvParameters)
                     s_state = ST_ONLINE;
                     s_fail_cnt = 0;
                     s_last_ping = now_ms();
-                    s_last_pub_ms = now_ms() - CLOUD_PUB_MS;   /* 上线后立即发第一条 */
+                    s_last_pub_ms = now_ms() - s_pub_ms;   /* 上线后立即发第一条 */
                     s_pong = 1;
                     log_printf("[CLOUD] online\r\n");
                 }
