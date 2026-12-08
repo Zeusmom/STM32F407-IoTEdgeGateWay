@@ -61,6 +61,9 @@ const char *esp_last_line(void);
 /* 链路丢失事件（收到 CLOSED / WIFI DISCONNECT 置位，读取后清零） */
 int esp_take_link_lost(void);
 
+/* 清链路丢失标志（主动 CIPCLOSE / CIPSTART 成功后调用，避免误判） */
+void esp_clear_link_lost(void);
+
 /* 取 AT+CIFSR 解析到的本机 IP（1=有效） */
 int esp_sta_ip(char *out, uint8_t outlen);
 

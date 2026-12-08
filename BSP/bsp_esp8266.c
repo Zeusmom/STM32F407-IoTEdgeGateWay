@@ -385,6 +385,11 @@ int esp_take_link_lost(void)
     return v;
 }
 
+void esp_clear_link_lost(void)
+{
+    s_link_lost = 0;
+}
+
 int esp_sta_ip(char *out, uint8_t outlen)
 {
     size_t n;

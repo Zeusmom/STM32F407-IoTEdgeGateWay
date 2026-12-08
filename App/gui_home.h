@@ -15,7 +15,7 @@ extern "C" {
 
 void gui_home_show(void);          /* 创建主界面（在 lv_port 初始化后调用一次） */
 void gui_home_update_sensor(int t_int, int t_dec, int h_int, int h_dec);  /* 后续采集数据接入 */
-void gui_home_update_cloud(app_cloud_state_t st, const char *ip);         /* 上云状态刷新 */
+void gui_home_update_cloud(app_cloud_state_t st, const char *host);       /* 上云状态刷新 */
 
 #ifdef __cplusplus
 }

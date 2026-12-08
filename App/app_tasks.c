@@ -329,16 +329,16 @@ static void vGuiTask(void *pvParameters)
         /* 上云状态：状态或 IP 变化才刷新 */
         {
             static int  last_cs = -1;
-            static char last_ip[20] = "";
+            static char last_host[32] = "";
             app_cloud_state_t cs = app_cloud_get_state();
-            const char *ip = app_cloud_ip();
+            const char *host = app_cloud_host();
 
-            if ((int)cs != last_cs || strcmp(ip, last_ip) != 0)
+            if ((int)cs != last_cs || strcmp(host, last_host) != 0)
             {
                 last_cs = (int)cs;
-                strncpy(last_ip, ip, sizeof(last_ip) - 1u);
-                last_ip[sizeof(last_ip) - 1u] = '\0';
-                gui_home_update_cloud(cs, last_ip);
+                strncpy(last_host, host, sizeof(last_host) - 1u);
+                last_host[sizeof(last_host) - 1u] = '\0';
+                gui_home_update_cloud(cs, last_host);
             }
         }
 

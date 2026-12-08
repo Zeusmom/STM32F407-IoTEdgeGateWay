@@ -9,7 +9,7 @@
   *
   *  与原有业务层的衔接：
   *    - 采集侧仍走 app_sensor_publish 的发布/订阅快照
-  *    - 上报载荷仍由 app_pack_sensor_json 生成（OneNET 物模型 JSON）
+  *    - 上报载荷仍由 app_pack_sensor_json 生成（cJSON 传感器 JSON）
   *    - topic 与 Step15b 完全一致，PC 上的 mosquitto_sub/pub 命令不用改
   ******************************************************************************
   */
@@ -43,6 +43,7 @@ static uint32_t s_fail_cnt = 0;
 
 static uint32_t s_last_pub_seq = 0;
 static uint32_t s_pub_cnt = 0;
+static uint32_t s_last_pub_ms = 0;
 static uint32_t s_last_ping = 0;
 static uint8_t  s_pong = 0;
 
@@ -231,18 +232,27 @@ static int cloud_probe(void)
                    (esp_version()[0] != '\0') ? esp_version() : "AT ok");
     }
 
+    /* 关键顺序：先关残留 socket，再 CIPMODE=0，最后 CIPMUX=0。
+     * ESP 不随 MCU 复位，可能还留着旧连接；已连接时 CIPMUX 会失败。 */
+    (void)esp_cmd("AT+CIPCLOSE\r\n", "OK", 1000u);
+    esp_clear_link_lost();
+
+    /* 普通模式（非透传）：AT 随时可响应，下行 +IPD 明确分帧 */
+    if (esp_cmd("AT+CIPMODE=0\r\n", "OK", 1000) != 0)
+    {
+        log_printf("[ESP] CIPMODE failed (%s)\r\n", esp_last_line());
+        return -1;
+    }
     if (esp_cmd("AT+CWMODE=1\r\n", "OK", 1500) != 0)
     {
-        log_printf("[ESP] CWMODE failed\r\n");
+        log_printf("[ESP] CWMODE failed (%s)\r\n", esp_last_line());
         return -1;
     }
     if (esp_cmd("AT+CIPMUX=0\r\n", "OK", 1500) != 0)
     {
-        log_printf("[ESP] CIPMUX failed\r\n");
+        log_printf("[ESP] CIPMUX failed (%s)\r\n", esp_last_line());
         return -1;
     }
-    /* 普通模式（非透传）：AT 随时可响应，下行 +IPD 明确分帧 */
-    (void)esp_cmd("AT+CIPMODE=0\r\n", "OK", 1000);
 
     log_printf("[ESP] AT ok\r\n");
     return 0;
@@ -284,10 +294,11 @@ static int cloud_tcp(void)
     int r;
 
     (void)esp_cmd("AT+CIPCLOSE\r\n", "OK", 1000u);   /* 清理残留 socket */
+    esp_clear_link_lost();   /* 主动关闭返回的 "CLOSED" 不是掉线 */
 
     (void)snprintf(cmd, sizeof(cmd),
                    "AT+CIPSTART=\"TCP\",\"%s\",%d\r\n",
-                   MQTT_BROKER_IP, (int)MQTT_BROKER_PORT);
+                   MQTT_BROKER_HOST, (int)MQTT_BROKER_PORT);
 
     r = esp_cmd(cmd, "OK", 15000u);
     if (r != 0)
@@ -296,7 +307,7 @@ static int cloud_tcp(void)
         return -1;
     }
 
-    log_printf("[TCP] connected %s:%d\r\n", MQTT_BROKER_IP, (int)MQTT_BROKER_PORT);
+    log_printf("[TCP] connected %s:%d\r\n", MQTT_BROKER_HOST, (int)MQTT_BROKER_PORT);
     return 0;
 }
 
@@ -304,6 +315,8 @@ static int cloud_mqtt_connect(void)
 {
     int n;
     int r;
+
+    esp_clear_link_lost();   /* CIPSTART 已成功，清掉连接阶段残留事件 */
 
     n = mqtt_build_connect(s_pkt, (int)sizeof(s_pkt));
     if (n <= 0) return -1;
@@ -326,7 +339,7 @@ static int cloud_mqtt_connect(void)
         return -1;
     }
 
-    log_printf("[MQTT] connack ok (id=%s)\r\n", CLOUD_CLIENT_ID);
+    log_printf("[MQTT] connack ok\r\n");
     return 0;
 }
 
@@ -382,7 +395,8 @@ static int cloud_online(void)
     }
 
     /* 上行：有新采样才发（发布/订阅快照，不抢消息） */
-    if (app_sensor_fetch_latest(&msg, &s_last_pub_seq, NULL) && msg.valid)
+    if ((now - s_last_pub_ms) >= CLOUD_PUB_MS &&
+        app_sensor_fetch_latest(&msg, &s_last_pub_seq, NULL) && msg.valid)
     {
         int jl = app_pack_sensor_json(&msg, s_json, sizeof(s_json));
         if (jl > 0)
@@ -396,6 +410,7 @@ static int cloud_online(void)
                     log_printf("[MQTT] publish failed\r\n");
                     return -1;
                 }
+                s_last_pub_ms = now;
                 s_pub_cnt++;
                 if ((s_pub_cnt % 10u) == 1u)
                 {
@@ -478,6 +493,11 @@ const char *app_cloud_ip(void)
     return s_ip;
 }
 
+const char *app_cloud_host(void)
+{
+    return MQTT_BROKER_HOST;
+}
+
 void vCloudTask(void *pvParameters)
 {
     (void)pvParameters;
@@ -523,9 +543,11 @@ void vCloudTask(void *pvParameters)
             case ST_SUB:
                 if (cloud_subscribe() == 0)
                 {
+                    esp_clear_link_lost();   /* SUBACK 已确认链路，清掉残留事件 */
                     s_state = ST_ONLINE;
                     s_fail_cnt = 0;
                     s_last_ping = now_ms();
+                    s_last_pub_ms = now_ms() - CLOUD_PUB_MS;   /* 上线后立即发第一条 */
                     s_pong = 1;
                     log_printf("[CLOUD] online\r\n");
                 }

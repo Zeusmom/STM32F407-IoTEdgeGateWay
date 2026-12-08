@@ -65,14 +65,15 @@ void gui_home_update_sensor(int t_int, int t_dec, int h_int, int h_dec)
     }
 }
 
-void gui_home_update_cloud(app_cloud_state_t st, const char *ip)
+void gui_home_update_cloud(app_cloud_state_t st, const char *host)
 {
     if (s_cloud_label == NULL) return;
 
     switch (st)
     {
         case APP_CLOUD_ONLINE:
-            lv_label_set_text_fmt(s_cloud_label, "cloud: online %s", (ip != NULL) ? ip : "");
+            /* 绿色 + 云端地址，表示已连上 broker（如 mqtt.bemfa.com） */
+            lv_label_set_text_fmt(s_cloud_label, "cloud: %s", (host != NULL) ? host : "online");
             lv_obj_set_style_text_color(s_cloud_label, lv_color_hex(0x00C896), 0);
             break;
         case APP_CLOUD_MQTT:

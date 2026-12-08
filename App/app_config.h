@@ -21,11 +21,20 @@
 #include "app_secrets.h"
 
 /* ============================ MQTT 业务参数 ============================== */
-#define CLOUD_CLIENT_ID       "edge-gw-001"
+/* 巴法云：clientId=私钥(UID)，用户名/密码留空；私有值在 app_secrets.h */
+#ifndef BEMFA_UID
+#define BEMFA_UID             "YOUR_BEMFA_UID"
+#endif
+#ifndef BEMFA_TOPIC
+#define BEMFA_TOPIC           "edgegw"
+#endif
+
+#define CLOUD_CLIENT_ID       BEMFA_UID
 #define CLOUD_KEEPALIVE_S     30u
-#define CLOUD_TOPIC_POST      "edge/property/post"   /* 上行：物模型属性 */
-#define CLOUD_TOPIC_SET       "edge/property/set"    /* 下行：属性设置/命令 */
+#define CLOUD_TOPIC_POST      BEMFA_TOPIC "/up"      /* 上行：只更新云端数据 */
+#define CLOUD_TOPIC_SET       BEMFA_TOPIC            /* 下行：订阅基础主题 */
 #define CLOUD_RECONNECT_MS    5000u                  /* 断线退避 */
 #define CLOUD_PING_MS         20000u                 /* 心跳周期（keepalive 30s） */
+#define CLOUD_PUB_MS          10000u                 /* 上报节流：免费版约 10 条/分钟 */
 
 #endif /* APP_CONFIG_H */

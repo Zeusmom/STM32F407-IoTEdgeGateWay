@@ -31,6 +31,9 @@ app_cloud_state_t app_cloud_get_state(void);
 /* 最近一次拿到的本机 IP（未连上时为空串） */
 const char *app_cloud_ip(void);
 
+/* 当前连接的云端地址（mqtt.bemfa.com / 本机 IP） */
+const char *app_cloud_host(void);
+
 #ifdef __cplusplus
 }
 #endif

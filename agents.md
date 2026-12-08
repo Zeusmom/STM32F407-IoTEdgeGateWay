@@ -30,7 +30,7 @@
 | **Step15b** | **MQTT 客户端骨架（LwIP mqtt.c→PC mosquitto）** | ✅ 板验通过（上行 post 2s 一条进 broker、下行 set 命令板子串口回显）；Step13 接 OneNET 只改 app_mqtt.c 顶部宏 |
 | **Step4 补** | **DHT11 真机接入** | ✅ 板验通过：P8/P9 均为母座且引脚序不合 → 改用 P12 排针 PA15（Label `DHT11_TEMP`）+ 杜邦线，`SENSOR_SIMULATE=0` |
 | **Step13-MN316** | **NB-IoT 上云（AT 状态机 + 欣旭云 MQTT）** | ⏸ **挂起（未板验完成，代码存 `wip/mn316-att` 分支）**：网络段 AT→CSQ 全通，MQTT_CONN 未验证通过 |
-| **Step14-ESP8266** | **WiFi 上云（USART6 PC6/PC7 + AT + 手搓 MQTT）** | ✅ 板验通过：WiFi→TCP→MQTT→上下行全通（PC mosquitto 收 `edge/property/post`、下发 `edge/property/set` 板端回显）；GUI cloud 状态行待本次烧录确认 |
+| **Step14-ESP8266** | **WiFi 上云（USART6 + AT + 手搓 MQTT + 巴法云）** | ✅ 板验通过：本机 mosquitto 与 **巴法云 `mqtt.bemfa.com:9501`** 均打通；主题 `DEMOTEST` 上行 `/up`、下行 `/set`；GUI 绿色显示 `cloud: mqtt.bemfa.com`；10s 上报（免费版约 10 条/分钟） |
 
 架构现状：
 - `BSP/`：bsp_gpio、bsp_uart、bsp_dht11、bsp_spi1_w25q、bsp_i2c_at24c02、bsp_lcd、bsp_touch、bsp_sram
@@ -248,16 +248,22 @@
   - 新增 `App/app_cloud`：`PROBE→WIFI→TCP→MQTT→SUB→ONLINE` 状态机，手搓 MQTT CONNECT/SUBSCRIBE/PUBLISH/PINGREQ，20s 心跳，失败 5s 退避、连续 3 次 `AT+RST`；QoS0。
   - `app_tasks`：`vNetTask`→`vCloudTask`（1024 字 prio2）；`app_udp.c`/`app_mqtt.c` 用 `#if APP_NET_ETH` 留档；build.ps1 去掉 LwIP；`.cproject` 补回 LVGL/cJSON 源目录。
   - `app_secrets.h` 加 `.gitignore`，新增 `app_secrets.example.h` 模板。
-  - `gui_home`：新增 cloud 状态行（WiFi/TCP/MQTT/online+IP/retry，待本次烧录确认）。
+  - `gui_home`：新增 cloud 状态行（WiFi/TCP/MQTT/online+云端地址/retry），online 显示 broker 域名而非本机 IP。
 - **板验结果**：PC mosquitto（`D:\File\Mosquitto`，`listener 1883`+`allow_anonymous true`）收到 `edge/property/post` 每 2s JSON；`mosquitto_pub -t edge/property/set` 板端 `[CLOUD] rx ...` 回显；日志 `AT version:1.7.4.0 → [WIFI] connected → [TCP] connected → connack ok → online`。
 - **坑（重要）**：CubeMX 两次重新生成都把 **`Middlewares/LVGL`、`Middlewares/cJSON` 整目录删除**，同时清掉 `.cproject` 的 sourcePath。恢复：`git checkout -- Middlewares/LVGL Middlewares/cJSON Middlewares/lvgl.mk`，再补 `.cproject` 两个 sourcePath。**以后每次 CubeMX 生成后必须先查这两处**。
 - **编译**：text 267020B / data 66192B（含 CCM 64KB）/ bss 41312B，0 警告。
+- **Step14b 巴法云（同日板验通过）**：
+  - 参数：`mqtt.bemfa.com:9501`，**clientId=用户私钥(UID)**，用户名/密码留空；主题 `DEMOTEST`；上行 `DEMOTEST/up`，设备订阅基础主题 `DEMOTEST`，控制端发 `DEMOTEST/set`。
+  - 免费版约 **10 条/分钟** → `CLOUD_PUB_MS=10000`，本地 GUI 仍 2s。CONNACK 日志不再打印 UID。
+  - 旧 socket 误判修复：ESP 不随 MCU 复位，`AT+CIPCLOSE` 会回 `CLOSED`。probe 顺序改为 **CIPCLOSE → CIPMODE=0 → CWMODE=1 → CIPMUX=0**（已连接时 CIPMUX 会失败）；并在 CIPCLOSE / CIPSTART 成功后 / SUBACK 后三处清 `s_link_lost`。
+  - GUI 用 `app_cloud_host()` 显示 broker，本机 IP 只留在串口日志。
+  - 编译：text 267196B / data 66192B / bss 41328B，0 警告。
 - **下一步**：Step16 断网续传（TF 卡 FatFS）→ Step17 IWDG/OTA → Step18 验收。
 
 ## 资源备忘
 
 - Flash 1MB / 主 SRAM 128KB / CCM 64KB / 外部 SRAM 1MB / W25Q128 16MB
-- 当前占用（Step14，GCC `-Og`）：Flash text 267.0KB + CCM 64KB 加载镜像；主 SRAM bss+data ~41.9KB/128KB（33%）；CCM 64KB 满载（LVGL 堆）；外部 SRAM 绘制缓冲 51KB；LwIP 移除后比 Step15b 少约 48KB Flash
+- 当前占用（Step14b，GCC `-Og`）：Flash text 267.2KB + CCM 64KB 加载镜像；主 SRAM bss+data ~41.9KB/128KB（33%）；CCM 64KB 满载（LVGL 堆）；外部 SRAM 绘制缓冲 51KB；LwIP 移除后比 Step15b 少约 48KB Flash
 - 浮点 printf 需链接器加 `-u _printf_float`（未加，全整数输出；cJSON 数值用字符串规避）
 - TF 卡（SDIO）启用前需将时钟树 PLL /Q 改为 7 → 48MHz
 - 以太网：**Step14 起停用**（CubeMX ETH/LwIP 已关，LwIP 源码已删）；如恢复走 git 历史，注意 PA1 仍由 B1 在 U4_RX 与 RMII_REF_CLK 间二选一
