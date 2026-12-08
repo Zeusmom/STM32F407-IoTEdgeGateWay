@@ -29,6 +29,8 @@
 | **StepE** | **以太网上行（LAN8720+LwIP raw UDP→电脑）** | ✅ 板验通过（PC 自制 UDP 脚本每 2s 收 JSON from 192.168.0.10） |
 | **Step15b** | **MQTT 客户端骨架（LwIP mqtt.c→PC mosquitto）** | ✅ 板验通过（上行 post 2s 一条进 broker、下行 set 命令板子串口回显）；Step13 接 OneNET 只改 app_mqtt.c 顶部宏 |
 | **Step4 补** | **DHT11 真机接入** | ✅ 板验通过：P8/P9 均为母座且引脚序不合 → 改用 P12 排针 PA15（Label `DHT11_TEMP`）+ 杜邦线，`SENSOR_SIMULATE=0` |
+| **Step13-MN316** | **NB-IoT 上云（AT 状态机 + 欣旭云 MQTT）** | ⏸ **挂起（未板验完成，代码存 `wip/mn316-att` 分支）**：网络段 AT→CSQ 全通，MQTT_CONN 未验证通过 |
+| **Step14-ESP8266** | **WiFi 上云（UART4 PA0/PA1）** | 🔜 **下一步（从 master 干净基线起步）**；B1 须拨 OFF 停用以太网 |
 
 架构现状：
 - `BSP/`：bsp_gpio、bsp_uart、bsp_dht11、bsp_spi1_w25q、bsp_i2c_at24c02、bsp_lcd、bsp_touch、bsp_sram
@@ -210,6 +212,30 @@
 - ✅ **板验通过（用户反馈「成功」）**：`SENSOR_SIMULATE=0` 真机采样生效，Step4 与 Step4 补一并闭环
 - 遗留：①PD3 的 `DHT11` 标签仍在 .ioc 中，删它会再触发一次生成（又会覆盖 `ETH_RX_BUFFER_CNT`），暂不清理 ②`app_tasks.c` 真实采样分支在 `dht11_read` 失败时仍会复制未初始化的 d 数值到 msg（GUI/MQTT 靠 msg.valid 挡住），后续可加失败清零
 
+### 2026-12-08（Step13 MN316 尝试：未板验完成，挂起转 ESP8266）
+- **路线决策**：原计划 Step13 走 MN316 上 OneNET；实测发现硬件与规划文档不符，且 MQTT 阶段卡住 → 改走 **Step14 ESP8266**，MN316 代码留存分支不丢
+- **模块实况（修正规划文档两处错误）**：
+  - 手上的模块是 **XXWLNB_MN316 带底板**，实测 `AT+CGMR` = **`MN316-DBRD-MBRH1S02`**
+  - **是 NB-IoT 不是 Cat.1**（规划文档与 agents.md 旧记载均误写 Cat.1）
+  - **峰值电流 0.5A 不是 2A**（发射 23dBm 约 220mA）；"必须独立 5V/2A 电源"是按 Cat.1 模块（ML305A/ML307A）写的，对本模块属过度要求
+  - **VIN 3.3~7V**，USB 充电头 5V 可直接喂 VIN，不会烧（无引出 VBAT 脚）
+- **接线（4 根杜邦线，官方手册照片确认）**：模块 VIN→板载 URAT6-TTL 座 `3V3`(排针4脚)、GND→`GND`(3脚)、TXD→`RX`(2脚=PC7/U6_RX)、RXD→`TX`(1脚=PC6/U6_TX)；TX/RX 交叉，3.3V TTL 直连无需电平转换；RST/ADC/STATE/DBG 脚悬空
+- **云平台**：改用 **欣旭云 `cloud.xinxuiot.com`**（手册配套，非 OneNET；OneNET 需算 Token 签名且物模型类型校验严格，先跑通再考虑）。模型是"一个主题装一个数据点、消息体为纯值字符串"（如主题 `MN316_MQTT_Get_Temp` 值 `"25.5"`）→ **用纯值而非 JSON，正好避开 MN316 `AT+MQTTPUB` 发 JSON 时内层双引号与 AT 参数双引号冲突的转义坑**
+- **代码（`wip/mn316-att` 分支 commit `30249ed`，勿合入 master）**：
+  - `BSP/bsp_mn316.c/.h`：UART6(9600 8N1) 中断单字节接收 + 512B 环形缓冲 + 按 `\n` 切行（满时丢新字节保已收响应完整）+ 发送自动补 `\r\n`
+  - `App/app_cloud.c/.h`：非阻塞 AT 状态机 `AT→CGMR→CPIN→APN(默认跳过)→CEREG→CGATT→CSQ→MQTT_CONN→SUB_*→RUNNING`；失败退避重走；下行解析 `Work_Mode` 改上报周期 + 蜂鸣器主题 `on`/`off`；上报用 `msg.valid` 挡脏数据
+  - `App/app_tasks.c`：新增 `vCloudTask`（768字 prio2）+ `APP_ETH_ENABLE`/`APP_CLOUD_ENABLE` 通道开关
+- **实测已通（串口证据）**：`AT`→`CGMR`(返回 MN316-DBRD-MBRH1S02)→`CPIN`(+CPIN:READY)→`CEREG`→`CGATT`→`CSQ` **全部成功，网络注册 OK**；上电 URC 有 `^SIMST:1`、`+CGEV:ME PDN ACT 0`、`+CTZEU`（拿到基站时间）
+- **卡点**：`MQTT_CONN` 阶段未验证通过。疑因 ①ONEMO 指令方言不对（备选 `CLOUD_AT_DIALECT=2` 用 `AT+MQTTCFG`+`AT+MQTTOPEN`）②公共 broker 匿名策略；诊断开关 `CLOUD_DIAG_PUBLIC_BROKER=1` 指向 `broker-cn.emqx.io:1883`
+- **板验踩坑（都是 AI 引入的回归，教训记档）**：
+  1. **`+CEREG:0,0`（未注册）被误判成功**：期望串配成 `"+CEREG"` 被通用兜底命中 → 改为显式解析最后一个逗号后的数字，只认 1/5
+  2. **`+CGATT:0` 永远匹配不上**：期望串写死 `"+CGATT: 1"`（带空格），模块实际返回无空格 → 改为解析冒号后数字
+  3. **`MQTT_CFG` 空状态无限 retry**：ONEMO 方言下该状态不发指令却仍在等 `OK` → 改为直接跳过
+  4. **手动设 APN 导致 AT 全部无响应**：上一版日志已有 `+CGAPNRC`/`+CGEV:ME PDN ACT`，说明模块自带 APN 且 PDP 已激活；多此一举发 `AT+CGDCONT` 反而拆掉已激活上下文、触发重新附着甚至模块重启 → `CLOUD_APN_ENABLE` 默认 0。**教训：动手前先看实测日志证据，别按通用经验加步骤**
+  5. **`ethernetif.c` 注释被误删**：还原后确认注释与 `ETH_RX_BUFFER_CNT=4U` 均完好，未进入任何提交
+- **分支处置**：`git checkout -b wip/mn316-att` → 提交 10 文件(+1125/-28) → `git checkout master`；master 工作区干净、HEAD 仍 `8fc25ba`，编译验证 Flash text 314928B / bss 58336B（与 Step15b 基线一致，确认无 MN316 残留）
+- **NB-IoT 关键限制（影响后续无线方案选型）**：物联网卡是运营商内网地址（10.x / 100.64.x CGNAT），**无法连电脑本地 192.168.x.x，也无法被外部入站连接**；只能主动向外连公网可达服务器。要连自己电脑的 broker 需 ngrok/frp 隧道或云服务器转发
+
 ---
 
 ## 资源备忘
@@ -221,4 +247,6 @@
 - 以太网：LAN8720 RMII（PG11/13/14=TX 组），B1=ON；B1=ON 时 ESP8266（PA1）互斥挂起；PA2 MDIO 与 485_TX 同节点（Step5/6 启用时错峰）
 - **DHT11**：数据脚 **PA15**（P12 排针 pin21，CubeMX Label `DHT11_TEMP`），P8 专用座(PD3)弃用；无板载上拉，靠 GPIO 内部上拉/模块自带 4.7K；`SENSOR_SIMULATE=0`；**每次 CubeMX 重新生成后必须把 `LWIP/Target/ethernetif.c` 的 `ETH_RX_BUFFER_CNT` 从 12U 改回 4U**
 - **agents.md 是 git 跟踪文件（小写文件名）**：每次板验通过后随代码一并提交，防止 git restore 打回旧版；正式副本 D:\STM32F407ZGT6\IoTEdgeGateway_AGENTS副本.md
-- 剩余步骤：13 MN316 上OneNET（app_mqtt 改宏）→ 16 断网续传(TF卡FatFS) → 17 IWDG/OTA → 18 验收；Step5/6 挂起等 RS485，Step14 挂起（B1 互斥）
+- 剩余步骤：**14 ESP8266 上云（UART4 PA0/PA1，B1 须拨 OFF 停用以太网；CH_PD 直连 3.3V 勿接 PF14，因 FSMC 刷屏会翻转该地址线误复位模块）** → 16 断网续传(TF卡FatFS) → 17 IWDG/OTA → 18 验收；Step5/6 挂起等 RS485；Step13 MN316 挂起（代码在 `wip/mn316-att` 分支，`MQTT_CONN` 未通）
+- **MN316 硬件认知（`wip/mn316-att` 分支，2026-12-08 实测）**：XXWLNB_MN316 带底板，固件 `MN316-DBRD-MBRH1S02`，**NB-IoT 非 Cat.1**，峰值 0.5A 非 2A，VIN 3.3~7V 可吃 5V；4 线接板载 URAT6-TTL 座（VIN→3V3、GND→GND、TXD→PC7/RX、RXD→PC6/TX）；**手动设 APN 会拆掉模块已激活的 PDP 上下文致 AT 无响应**；NB 卡是运营商内网地址，无法连电脑本地、无法被入站连接
+- **无线方案注意**：MN316(NB-IoT) 与 ESP8266(WiFi) 是两条独立上行通道；**PA1 由 B1 拨码在 U4_RX(ESP8266) 与 RMII_REF_CLK(以太网) 间二选一**，接 ESP8266 须 B1=OFF 并将 `APP_ETH_ENABLE` 改 0
