@@ -24,6 +24,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "app_tasks.h"
+#include "bsp_iwdg.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -111,6 +112,8 @@ int main(void)
   HAL_TIM_Base_Start_IT(&htim7);   /* Step1: 启动 TIM7 1ms 中断 */
 
   app_tasks_create();              /* 创建全部应用任务（App/app_tasks.c 集中定义） */
+
+  bsp_iwdg_init();                 /* Step17：启动 IWDG，约 8s 内由 wdg 任务开始喂狗 */
 
   vTaskStartScheduler();
   /* USER CODE END 2 */

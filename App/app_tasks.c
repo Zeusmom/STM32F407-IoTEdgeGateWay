@@ -21,6 +21,7 @@
 #include "app_msg.h"
 #include "app_pack.h"
 #include "app_cloud.h"
+#include "bsp_iwdg.h"
 #include "main.h"
 #include <string.h>
 
@@ -369,6 +370,19 @@ void vApplicationStackOverflowHook(TaskHandle_t xTask, char *pcTaskName)
     }
 }
 
+/* ============================ 看门狗任务 ================================== */
+/* 最低优先级周期喂狗：高优先级任务若长期不让出 CPU，本任务得不到调度，
+ * IWDG 超时后复位，可捕获调度器停摆/死循环/硬件异常挂死。 */
+static void vWatchdogTask(void *pvParameters)
+{
+    (void)pvParameters;
+    for (;;)
+    {
+        bsp_iwdg_refresh();
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+}
+
 /* ============================ 任务创建（集中定义） ======================== */
 typedef struct
 {
@@ -385,6 +399,7 @@ static const app_task_def_t s_task_table[] =
     { vSensorTask,  "sensor",  512,   2 },
     { vCloudTask,   "cloud",  1024,   2 },   /* Step14：ESP8266 AT + 手搓 MQTT（USART6） */
     { vGuiTask,     "gui",    2048,   1 },   /* LVGL：调用链深 + 绘制局部量，8KB 栈 */
+    { vWatchdogTask,"wdg",     256,   1 },   /* 1s 喂狗，IWDG 约 8s 超时 */
 };
 
 void app_tasks_create(void)
