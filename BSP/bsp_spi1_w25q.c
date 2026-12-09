@@ -10,8 +10,30 @@
 #include "bsp_spi1_w25q.h"
 #include "FreeRTOS.h"
 #include "task.h"
+#include "semphr.h"
 
 extern SPI_HandleTypeDef hspi1;   /* main.c 中由 CubeMX 生成 */
+
+/* SPI1/W25Q 多任务共享锁：storage_selftest（sensor 任务）与
+ * offline_cache（cloud 任务）同为 prio 2，必须串行化整条 SPI 事务，
+ * 否则片选/字节交错会让扫描读到脏数据。 */
+static SemaphoreHandle_t s_w25_lock;
+
+static void w25_lock(void)
+{
+    if (s_w25_lock != NULL)
+    {
+        (void)xSemaphoreTake(s_w25_lock, portMAX_DELAY);
+    }
+}
+
+static void w25_unlock(void)
+{
+    if (s_w25_lock != NULL)
+    {
+        (void)xSemaphoreGive(s_w25_lock);
+    }
+}
 
 /* 软件片选：低=选中 */
 #define W25_CS_LOW()    HAL_GPIO_WritePin(W25_CS_GPIO_Port, W25_CS_Pin, GPIO_PIN_RESET)
@@ -85,12 +107,18 @@ static uint8_t w25_wait_busy(uint32_t timeout_ms)
 /* ------------------------------ 接口 -------------------------------------- */
 uint8_t w25_init(void)
 {
+    /* 必须在创建/启动任务之前调用，保证所有 W25Q 访问都有锁 */
+    if (s_w25_lock == NULL)
+    {
+        s_w25_lock = xSemaphoreCreateMutex();
+        configASSERT(s_w25_lock != NULL);
+    }
     /* MX_GPIO_Init 中 PG8 默认电平为低（选中）——上电第一时间释放 */
     W25_CS_HIGH();
     return W25_OK;
 }
 
-uint8_t w25_read_jedec_id(uint8_t id[3])
+static uint8_t w25_read_jedec_id_nolock(uint8_t id[3])
 {
     uint8_t cmd = W25_CMD_JEDEC_ID;
 
@@ -109,7 +137,7 @@ uint8_t w25_read_jedec_id(uint8_t id[3])
     return W25_OK;
 }
 
-uint8_t w25_read(uint32_t addr, uint8_t *buf, uint32_t len)
+static uint8_t w25_read_nolock(uint32_t addr, uint8_t *buf, uint32_t len)
 {
     if (buf == NULL || len == 0 || (addr + len) > W25_TOTAL_SIZE)
     {
@@ -127,7 +155,7 @@ uint8_t w25_read(uint32_t addr, uint8_t *buf, uint32_t len)
     return ret;
 }
 
-uint8_t w25_write(uint32_t addr, const uint8_t *buf, uint32_t len)
+static uint8_t w25_write_nolock(uint32_t addr, const uint8_t *buf, uint32_t len)
 {
     if (buf == NULL || len == 0 || (addr + len) > W25_TOTAL_SIZE)
     {
@@ -179,7 +207,7 @@ uint8_t w25_write(uint32_t addr, const uint8_t *buf, uint32_t len)
     return W25_OK;
 }
 
-uint8_t w25_erase_sector(uint32_t addr)
+static uint8_t w25_erase_sector_nolock(uint32_t addr)
 {
     addr -= (addr % W25_SECTOR_SIZE);   /* 对齐到 4KB 扇区边界 */
 
@@ -203,7 +231,7 @@ uint8_t w25_erase_sector(uint32_t addr)
     return w25_wait_busy(500);          /* 扇区擦除典型 45ms / 最大 400ms */
 }
 
-uint8_t w25_read_status1(void)
+static uint8_t w25_read_status1_nolock(void)
 {
     uint8_t cmd = W25_CMD_READ_STATUS1;
     uint8_t sr = 0;
@@ -215,4 +243,50 @@ uint8_t w25_read_status1(void)
     }
     W25_CS_HIGH();
     return sr;
+}
+
+/* ---------------------------- 带锁的对外接口 ------------------------------ */
+uint8_t w25_read_jedec_id(uint8_t id[3])
+{
+    uint8_t ret;
+    w25_lock();
+    ret = w25_read_jedec_id_nolock(id);
+    w25_unlock();
+    return ret;
+}
+
+uint8_t w25_read(uint32_t addr, uint8_t *buf, uint32_t len)
+{
+    uint8_t ret;
+    w25_lock();
+    ret = w25_read_nolock(addr, buf, len);
+    w25_unlock();
+    return ret;
+}
+
+uint8_t w25_write(uint32_t addr, const uint8_t *buf, uint32_t len)
+{
+    uint8_t ret;
+    w25_lock();
+    ret = w25_write_nolock(addr, buf, len);
+    w25_unlock();
+    return ret;
+}
+
+uint8_t w25_erase_sector(uint32_t addr)
+{
+    uint8_t ret;
+    w25_lock();
+    ret = w25_erase_sector_nolock(addr);
+    w25_unlock();
+    return ret;
+}
+
+uint8_t w25_read_status1(void)
+{
+    uint8_t ret;
+    w25_lock();
+    ret = w25_read_status1_nolock();
+    w25_unlock();
+    return ret;
 }

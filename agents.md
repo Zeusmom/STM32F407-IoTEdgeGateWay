@@ -281,14 +281,15 @@
   - 上电只扫 16B 头重建读写指针，不单独落盘索引；写指针首次启用前对齐到下一扇区，避免擦除误伤未发送记录。
   - 缓存满时丢弃新数据、保留最老未发送数据，`dropped` 计数诊断。
   - `app_cloud.c`：非 ONLINE 态按 `s_pub_ms` 缓存最新采样；ONLINE 优先 `offline_cache_peek/pop` 补传，补传失败不 pop；实时发送失败也先写缓存，补传与实时上报共用 10s 节流。
-  - 验证：离线 60s 产生 `[CACHE] save pending=N`，恢复后 `[CACHE] replay seq=... left=...` 递减到 0；整板掉电重启后 `[CACHE] init pending=N` 保留，联网继续补传。
-  - 编译：text 270076B / data 66196B / bss 41620B，0 警告。
+  - **并发修复（掉电归零的真因）**：`storage_selftest()`（sensor，prio 2）与 `offline_cache_init()`（cloud，prio 2）会同时操作 SPI1，片选/字节交错导致上电扫描读到脏数据、`pending=0`；随后首次写缓存又擦掉 sector 0。`bsp_spi1_w25q.c` 增加 `s_w25_lock` 互斥，`main.c` 在创建任务前 `w25_init()` 建锁，所有 W25Q API 串行化。
+  - 验证：离线 60s 产生 `[CACHE] save pending=N`，恢复后 `[CACHE] replay seq=... left=...` 递减到 0；整板掉电重启后 `[CACHE] init pending=N` 保留，联网继续补传。加锁后掉电前 4 条 pending、重启仍为 4，补传从 `seq=5` 开始、`left=3`——`seq` 是全局单调记录号（历史 SENT 记录已把 max_seq 推到 4），不是 pending 下标，属正常。
+  - 编译：text 272028B / data 66196B / bss 41628B，0 警告。
 - **下一步**：Step17 OTA（IWDG 已完成）→ Step18 验收；TF 卡到货后可加 FatFS 导出/长期日志（非必需）。
 
 ## 资源备忘
 
 - Flash 1MB / 主 SRAM 128KB / CCM 64KB / 外部 SRAM 1MB / W25Q128 16MB
-- 当前占用（Step16，GCC `-Og`）：Flash text 270.2KB + CCM 64KB 加载镜像；主 SRAM bss+data ~41.6KB/128KB（33%）；CCM 64KB 满载（LVGL 堆）；外部 SRAM 绘制缓冲 51KB；W25Q 断网缓存占尾部 4MB，余 12MB 可放配置/资源；LwIP 移除后比 Step15b 少约 48KB Flash
+- 当前占用（Step16 含 W25Q 互斥，GCC `-Og`）：Flash text 272.0KB + CCM 64KB 加载镜像；主 SRAM bss+data ~41.6KB/128KB（33%）；CCM 64KB 满载（LVGL 堆）；外部 SRAM 绘制缓冲 51KB；W25Q 断网缓存占尾部 4MB，余 12MB 可放配置/资源；LwIP 移除后比 Step15b 少约 48KB Flash
 - 浮点 printf 需链接器加 `-u _printf_float`（未加，全整数输出；cJSON 数值用字符串规避）
 - TF 卡（SDIO）启用前需将时钟树 PLL /Q 改为 7 → 48MHz
 - 以太网：**Step14 起停用**（CubeMX ETH/LwIP 已关，LwIP 源码已删）；如恢复走 git 历史，注意 PA1 仍由 B1 在 U4_RX 与 RMII_REF_CLK 间二选一

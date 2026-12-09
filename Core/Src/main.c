@@ -25,6 +25,7 @@
 #include "task.h"
 #include "app_tasks.h"
 #include "bsp_iwdg.h"
+#include "bsp_spi1_w25q.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -110,6 +111,8 @@ int main(void)
   MX_USART6_UART_Init();
   /* USER CODE BEGIN 2 */
   HAL_TIM_Base_Start_IT(&htim7);   /* Step1: 启动 TIM7 1ms 中断 */
+
+  w25_init();                      /* 先建 W25Q 互斥锁，再让任务并发访问 SPI1 */
 
   app_tasks_create();              /* 创建全部应用任务（App/app_tasks.c 集中定义） */
 
