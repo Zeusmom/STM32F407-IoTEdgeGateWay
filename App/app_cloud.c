@@ -19,6 +19,7 @@
 #include "bsp_uart.h"
 #include "app_msg.h"
 #include "app_pack.h"
+#include "app_offline.h"
 #include "bsp_gpio.h"
 #include "cJSON.h"
 #include "FreeRTOS.h"
@@ -46,6 +47,7 @@ static uint32_t s_fail_cnt = 0;
 static uint32_t s_last_pub_seq = 0;
 static uint32_t s_pub_cnt = 0;
 static uint32_t s_last_pub_ms = 0;
+static uint32_t s_last_cache_ms = 0;
 static uint32_t s_pub_ms = CLOUD_PUB_MS;   /* 可被下行 interval 命令修改 */
 static uint32_t s_last_ping = 0;
 static uint8_t  s_pong = 0;
@@ -491,7 +493,42 @@ static int cloud_subscribe(void)
     }
 }
 
-/* 在线态一次 tick：有新采样就上报、周期心跳、顺带收下行 */
+/* 离线期间按上报周期缓存最新采样（online 时不走这里） */
+static void cloud_cache_sample_due(void)
+{
+    uint32_t now = now_ms();
+    sensor_msg_t msg;
+    int jl;
+    int r;
+
+    if ((now - s_last_cache_ms) < s_pub_ms) return;
+    if (!app_sensor_fetch_latest(&msg, &s_last_pub_seq, NULL) || !msg.valid) return;
+
+    jl = app_pack_sensor_json(&msg, s_json, sizeof(s_json));
+    if (jl <= 0) return;
+
+    r = offline_cache_push(s_json, jl);
+    s_last_cache_ms = now;   /* 失败也按周期重试，避免硬件错误时刷屏 */
+    if (r == 0)
+    {
+        log_printf("[CACHE] save pending=%lu\r\n",
+                   (unsigned long)offline_cache_count());
+    }
+    else if (r == -2)
+    {
+        if ((offline_cache_dropped() % 10u) == 1u)
+        {
+            log_printf("[CACHE] full, dropped=%lu\r\n",
+                       (unsigned long)offline_cache_dropped());
+        }
+    }
+    else
+    {
+        log_printf("[CACHE] save err=%d\r\n", r);
+    }
+}
+
+/* 在线态一次 tick：优先补传缓存，无缓存再发新采样；周期心跳、顺带收下行 */
 static int cloud_online(void)
 {
     uint32_t now = now_ms();
@@ -507,28 +544,51 @@ static int cloud_online(void)
         return -1;
     }
 
-    /* 上行：有新采样才发（发布/订阅快照，不抢消息） */
-    if ((now - s_last_pub_ms) >= s_pub_ms &&
-        app_sensor_fetch_latest(&msg, &s_last_pub_seq, NULL) && msg.valid)
+    /* 上行：优先补传缓存；无缓存时才发最新采样（发布/订阅快照，不抢消息） */
+    if ((now - s_last_pub_ms) >= s_pub_ms)
     {
-        int jl = app_pack_sensor_json(&msg, s_json, sizeof(s_json));
-        if (jl > 0)
+        int clen = 0;
+        uint32_t cseq = 0;
+        int has_cached = offline_cache_peek(s_json, (int)sizeof(s_json), &clen, &cseq);
+
+        if (has_cached > 0)
         {
             n = mqtt_build_publish(s_pkt, (int)sizeof(s_pkt),
-                                   CLOUD_TOPIC_POST, s_json, jl);
-            if (n > 0)
+                                   CLOUD_TOPIC_POST, s_json, clen);
+            if (n <= 0 || esp_tcp_send(s_pkt, (uint16_t)n) != 0)
             {
-                if (esp_tcp_send(s_pkt, (uint16_t)n) != 0)
+                log_printf("[CACHE] replay tx failed, pending=%lu\r\n",
+                           (unsigned long)offline_cache_count());
+                return -1;   /* 不 pop，重连后再补 */
+            }
+            (void)offline_cache_pop();
+            s_last_pub_ms = now;
+            log_printf("[CACHE] replay seq=%lu left=%lu\r\n",
+                       (unsigned long)cseq, (unsigned long)offline_cache_count());
+        }
+        else if (app_sensor_fetch_latest(&msg, &s_last_pub_seq, NULL) && msg.valid)
+        {
+            int jl = app_pack_sensor_json(&msg, s_json, sizeof(s_json));
+            if (jl > 0)
+            {
+                n = mqtt_build_publish(s_pkt, (int)sizeof(s_pkt),
+                                       CLOUD_TOPIC_POST, s_json, jl);
+                if (n > 0)
                 {
-                    log_printf("[MQTT] publish failed\r\n");
-                    return -1;
-                }
-                s_last_pub_ms = now;
-                s_pub_cnt++;
-                if ((s_pub_cnt % 10u) == 1u)
-                {
-                    log_printf("[MQTT] pub #%lu: %s\r\n",
-                               (unsigned long)s_pub_cnt, s_json);
+                    if (esp_tcp_send(s_pkt, (uint16_t)n) != 0)
+                    {
+                        int cr = offline_cache_push(s_json, jl);
+                        log_printf("[MQTT] publish failed, cache=%d pending=%lu\r\n",
+                                   cr, (unsigned long)offline_cache_count());
+                        return -1;
+                    }
+                    s_last_pub_ms = now;
+                    s_pub_cnt++;
+                    if ((s_pub_cnt % 10u) == 1u)
+                    {
+                        log_printf("[MQTT] pub #%lu: %s\r\n",
+                                   (unsigned long)s_pub_cnt, s_json);
+                    }
                 }
             }
         }
@@ -617,10 +677,18 @@ void vCloudTask(void *pvParameters)
 
     esp_init();
     app_pack_init();           /* 幂等：确保 cJSON 钩子已挂 FreeRTOS 堆 */
+    offline_cache_init();      /* 扫描 W25Q，重建断网缓存读写指针 */
+    log_printf("[CACHE] init pending=%lu\r\n", (unsigned long)offline_cache_count());
     log_printf("[CLOUD] ESP8266 task start (USART6 115200)\r\n");
 
     for (;;)
     {
+        /* 非在线状态也持续缓存最新采样，恢复后按 FIFO 补传 */
+        if (s_state != ST_ONLINE)
+        {
+            cloud_cache_sample_due();
+        }
+
         switch (s_state)
         {
             case ST_PROBE:

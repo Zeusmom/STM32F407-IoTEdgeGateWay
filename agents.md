@@ -32,6 +32,7 @@
 | **Step13-MN316** | **NB-IoT 上云（AT 状态机 + 欣旭云 MQTT）** | ⏸ **挂起（未板验完成，代码存 `wip/mn316-att` 分支）**：网络段 AT→CSQ 全通，MQTT_CONN 未验证通过 |
 | **Step14-ESP8266** | **WiFi 上云（USART6 + AT + 手搓 MQTT + 巴法云）** | ✅ 板验通过：本机 mosquitto 与 **巴法云 `mqtt.bemfa.com:9501`** 均打通；主题 `DEMOTEST` 上行 `/up`、下行 `/set`；GUI 绿色显示 `cloud: mqtt.bemfa.com`；10s 上报（免费版约 10 条/分钟） |
 | **Step14c-远程控制** | **巴法云下行命令解析** | ✅ 板验通过：`led`/`beep`/`interval` + 纯文本 `on/off`；修复 payload 未跳过主题、兼容控制台 `"{""cmd"":...}"` 转义格式 |
+| **Step16-断网续传** | **W25Q128 环形缓存（CRC + 两步提交 + 补传）** | ✅ 板验通过：离线按 10s 缓存、重连 FIFO 补传、掉电后 pending 保留；4MB/16384 条，满时丢新保旧 |
 | **Step17-IWDG** | **独立看门狗（寄存器实现）** | ✅ 板验通过（稳定运行不复位）：PR=4/RLR=4000≈8s，`wdg` 任务 1s 喂狗；未做“强制挂死→复位”反向验证 |
 
 架构现状：
@@ -272,17 +273,27 @@
   - 能力边界：单任务喂狗，属系统级看门狗，能抓调度器停摆/死循环/HardFault 挂死；不能抓“某低优先级任务单独卡死、其他任务仍在喂狗”。任务级签到留作后续增强。
   - 验证：烧录后稳定运行 >30s 无复位；用户跳过了“注释 refresh 强制复位”的反向验证。
   - 编译：text 268284B / data 66196B / bss 41324B，0 警告。
-- **下一步**：Step16 断网续传（优先板载 W25Q128；TF 卡到货后再加 FatFS 版本）→ Step17 OTA → Step18 验收。
+- **Step16-断网续传（W25Q128，板验通过）**：
+  - 新增 `App/app_offline.c/.h`：占用 W25Q 尾部 4MB（`0x00C00000` 起），256B 定长槽位 × 16384 条。
+  - 记录头 16B：`magic(2) state(1) seq(4) len(2) payload_crc(2) header_crc(2)`，CRC16-CCITT。
+  - 两步提交：先整条写 `WRITING`，再二次编程头为 `COMMITTED`；**头 CRC 只覆盖 seq/len/payload_crc，不覆盖 state**，保证二次编程只有 state 位 1→0，符合 NOR 约束。
+  - 补传成功后只把 state 改 `SENT`（1→0，无需擦除）；若擦除/掉电发生在标记前，最坏重发一条，即 at-least-once。
+  - 上电只扫 16B 头重建读写指针，不单独落盘索引；写指针首次启用前对齐到下一扇区，避免擦除误伤未发送记录。
+  - 缓存满时丢弃新数据、保留最老未发送数据，`dropped` 计数诊断。
+  - `app_cloud.c`：非 ONLINE 态按 `s_pub_ms` 缓存最新采样；ONLINE 优先 `offline_cache_peek/pop` 补传，补传失败不 pop；实时发送失败也先写缓存，补传与实时上报共用 10s 节流。
+  - 验证：离线 60s 产生 `[CACHE] save pending=N`，恢复后 `[CACHE] replay seq=... left=...` 递减到 0；整板掉电重启后 `[CACHE] init pending=N` 保留，联网继续补传。
+  - 编译：text 270076B / data 66196B / bss 41620B，0 警告。
+- **下一步**：Step17 OTA（IWDG 已完成）→ Step18 验收；TF 卡到货后可加 FatFS 导出/长期日志（非必需）。
 
 ## 资源备忘
 
 - Flash 1MB / 主 SRAM 128KB / CCM 64KB / 外部 SRAM 1MB / W25Q128 16MB
-- 当前占用（Step17-IWDG，GCC `-Og`）：Flash text 268.3KB + CCM 64KB 加载镜像；主 SRAM bss+data ~41.9KB/128KB（33%）；CCM 64KB 满载（LVGL 堆）；外部 SRAM 绘制缓冲 51KB；LwIP 移除后比 Step15b 少约 48KB Flash
+- 当前占用（Step16，GCC `-Og`）：Flash text 270.2KB + CCM 64KB 加载镜像；主 SRAM bss+data ~41.6KB/128KB（33%）；CCM 64KB 满载（LVGL 堆）；外部 SRAM 绘制缓冲 51KB；W25Q 断网缓存占尾部 4MB，余 12MB 可放配置/资源；LwIP 移除后比 Step15b 少约 48KB Flash
 - 浮点 printf 需链接器加 `-u _printf_float`（未加，全整数输出；cJSON 数值用字符串规避）
 - TF 卡（SDIO）启用前需将时钟树 PLL /Q 改为 7 → 48MHz
 - 以太网：**Step14 起停用**（CubeMX ETH/LwIP 已关，LwIP 源码已删）；如恢复走 git 历史，注意 PA1 仍由 B1 在 U4_RX 与 RMII_REF_CLK 间二选一
 - **DHT11**：数据脚 **PA15**（P12 排针 pin21，CubeMX Label `DHT11_TEMP`），P8 专用座(PD3)弃用；无板载上拉，靠 GPIO 内部上拉/模块自带 4.7K；`SENSOR_SIMULATE=0`
 - **agents.md 是 git 跟踪文件（小写文件名）**：每次板验通过后随代码一并提交，防止 git restore 打回旧版；正式副本 D:\STM32F407ZGT6\IoTEdgeGateway_AGENTS副本.md
-- 剩余步骤：**16 断网续传（优先板载 W25Q128，SPI1 已板验；TF 卡到货后可加 FatFS：SDIO 前先把 PLL /Q 改 7 → 48MHz）** → 17 OTA（IWDG 已完成）→ 18 验收；Step5/6 挂起等 RS485；Step13 MN316 挂起（代码在 `wip/mn316-att` 分支，`MQTT_CONN` 未通）
+- 剩余步骤：**17 OTA**（IWDG、断网续传已完成）→ **18 验收**；TF 卡到货后可加 FatFS 导出/长期日志（SDIO 前先把 PLL /Q 改 7 → 48MHz，非断网续传必需）；Step5/6 挂起等 RS485；Step13 MN316 挂起（代码在 `wip/mn316-att` 分支，`MQTT_CONN` 未通）
 - **MN316 硬件认知（`wip/mn316-att` 分支，2026-12-08 实测）**：XXWLNB_MN316 带底板，固件 `MN316-DBRD-MBRH1S02`，**NB-IoT 非 Cat.1**，峰值 0.5A 非 2A，VIN 3.3~7V 可吃 5V；4 线接板载 URAT6-TTL 座（VIN→3V3、GND→GND、TXD→PC7/RX、RXD→PC6/TX）；**手动设 APN 会拆掉模块已激活的 PDP 上下文致 AT 无响应**；NB 卡是运营商内网地址，无法连电脑本地、无法被入站连接
 - **无线方案注意**：MN316(NB-IoT) 与 ESP8266(WiFi) 是两条独立上行通道；Step14 起 ESP8266 改走 **USART6(PC6/PC7)**，与 PA1/B1/以太网彻底解耦；通道选择宏为 `APP_NET_ETH`（`app_config.h`，当前 0）
