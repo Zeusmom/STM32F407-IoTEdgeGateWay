@@ -49,6 +49,12 @@ int esp_mqtt_read(uint8_t *b);
 /* MQTT 流中是否有待处理字节（1=有） */
 int esp_mqtt_available(void);
 
+/* 从 MQTT 流批量读取，返回实际读取字节数（OTA 下载用） */
+int esp_mqtt_read_buf(uint8_t *buf, int maxlen);
+
+/* 读取并清除“MQTT 环形缓冲溢出”标志（OTA 必须检查，溢出则中止） */
+int esp_mqtt_take_overflow(void);
+
 /* AT 固件版本（AT+GMR 的 "AT version:..." 行，未取到返回空串） */
 const char *esp_version(void);
 

@@ -9,6 +9,8 @@
   */
 
 #include "stm32f4xx.h"
+#include "boot_ota.h"
+#include "boot_w25q.h"
 #include <stdint.h>
 
 #define APP_ADDR        0x08010000U
@@ -59,7 +61,7 @@ static void boot_putc(char c)
     USART1->DR = (uint32_t)(uint8_t)c;
 }
 
-static void boot_puts(const char *s)
+void boot_puts(const char *s)
 {
     while (*s != '\0')
     {
@@ -67,7 +69,7 @@ static void boot_puts(const char *s)
     }
 }
 
-static void boot_puthex(uint32_t v)
+void boot_puthex(uint32_t v)
 {
     static const char hex[] = "0123456789ABCDEF";
     int i;
@@ -138,6 +140,20 @@ int main(void)
     boot_uart_init();
 
     boot_puts("\r\n[BOOT] IoTEdgeGateway bootloader v0.1\r\n");
+
+    /* 先初始化 W25Q，再检查 OTA 元数据；失败时停在 Bootloader，等待复位重试 */
+    boot_w25q_init();
+    if (boot_ota_try_update() != 0)
+    {
+        boot_puts("[BOOT] ota failed, stay in bootloader\r\n");
+        while (1)
+        {
+            boot_led(1);
+            boot_delay(4000000U);
+            boot_led(0);
+            boot_delay(4000000U);
+        }
+    }
 
     sp = *(volatile uint32_t *)APP_ADDR;
     pc = *(volatile uint32_t *)(APP_ADDR + 4U);

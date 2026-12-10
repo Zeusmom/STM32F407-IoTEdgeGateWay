@@ -16,15 +16,31 @@ $common = @("-mcpu=cortex-m4", "-mthumb", "-mfpu=fpv4-sp-d16", "-mfloat-abi=hard
     "-I$proj\Core\Inc",
     "-I$proj\Drivers\CMSIS\Device\ST\STM32F4xx\Include",
     "-I$proj\Drivers\CMSIS\Include",
+    "-I$proj\App",
+    "-I$proj\Bootloader",
     "-Og", "-Wall", "-fdata-sections", "-ffunction-sections", "-g3")
 
-& $gcc @common -c "$proj\Bootloader\boot_main.c" -o "$objdir\boot_main.o"
-if ($LASTEXITCODE -ne 0) { Write-Host "COMPILE FAILED"; exit 1 }
+$srcs = @(
+    "$proj\Bootloader\boot_main.c",
+    "$proj\Bootloader\boot_w25q.c",
+    "$proj\Bootloader\boot_flash.c",
+    "$proj\Bootloader\boot_ota.c",
+    "$proj\App\ota_crc32.c"
+)
+$objs = @()
+foreach ($src in $srcs)
+{
+    $name = [IO.Path]::GetFileNameWithoutExtension($src)
+    $obj = "$objdir\$name.o"
+    & $gcc @common -c $src -o $obj
+    if ($LASTEXITCODE -ne 0) { Write-Host "COMPILE FAILED: $src"; exit 1 }
+    $objs += $obj
+}
 
 & $gcc @common -x assembler-with-cpp -c "$proj\Core\Startup\startup_stm32f407zgtx.s" -o "$objdir\startup.o"
 if ($LASTEXITCODE -ne 0) { Write-Host "ASSEMBLE FAILED"; exit 1 }
 
-& $gcc @common "$objdir\boot_main.o" "$objdir\startup.o" `
+& $gcc @common @objs "$objdir\startup.o" `
     -T "$proj\Bootloader\STM32F407ZGTX_BOOT.ld" `
     "-Wl,-Map=$outdir\Bootloader.map" "-Wl,--gc-sections" `
     "-specs=nano.specs" "-specs=nosys.specs" `

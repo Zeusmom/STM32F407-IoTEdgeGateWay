@@ -115,6 +115,28 @@ if (-not $BootOnly) {
     }
 }
 
+# -BootOnly 时也生成 app bin，方便 ota_server.py 直接使用
+if ($BootOnly -and (Test-Path $appElf)) {
+    $needObjcopy = $true
+    if (Test-Path $appBin) {
+        if ((Get-Item $appElf).LastWriteTime -le (Get-Item $appBin).LastWriteTime) {
+            $needObjcopy = $false
+        }
+    }
+    if ($needObjcopy) {
+        Write-Host "== 生成应用 bin ==" -ForegroundColor Cyan
+        if ($DryRun) {
+            Write-Host "[DryRun] `"$objcopy`" -O binary `"$appElf`" `"$appBin`"" -ForegroundColor DarkGray
+        }
+        else {
+            & $objcopy -O binary $appElf $appBin
+            if ($LASTEXITCODE -ne 0) {
+                throw "生成应用 bin 失败"
+            }
+        }
+    }
+}
+
 if ($EraseAll) {
     Write-Host "== 全片擦除（Bootloader 也会被擦掉） ==" -ForegroundColor Yellow
     Invoke-Cli @("-c", "port=SWD", "mode=$Mode", "-e", "all", "-rst")

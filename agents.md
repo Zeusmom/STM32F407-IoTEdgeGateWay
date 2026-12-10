@@ -35,6 +35,7 @@
 | **Step16-断网续传** | **W25Q128 环形缓存（CRC + 两步提交 + 补传）** | ✅ 板验通过：离线按 10s 缓存、重连 FIFO 补传、掉电后 pending 保留；4MB/16384 条，满时丢新保旧 |
 | **Step17-IWDG** | **独立看门狗（寄存器实现）** | ✅ 板验通过（稳定运行不复位）：PR=4/RLR=4000≈8s，`wdg` 任务 1s 喂狗；未做“强制挂死→复位”反向验证 |
 | **Step17-OTA(阶段1)** | **Bootloader 分区与跳转** | ✅ 板验通过：Bootloader@0x08000000/64KB，Application@0x08010000/960KB；非法向量停在 Bootloader，合法向量跳转应用 |
+| **Step17-OTA(阶段2)** | **OTA 下载 + W25Q 暂存 + Bootloader 搬运** | ✅ 板验通过：巴法云下发 ota 命令，TCP 9000 下载 341012B/CRC 0x9DEA14F1；Bootloader 校验、擦 S4~S11、搬运、回读、DONE 后跳转，应用重新在线 |
 
 架构现状：
 - `BSP/`：bsp_gpio、bsp_uart、bsp_dht11、bsp_spi1_w25q、bsp_i2c_at24c02、bsp_lcd、bsp_touch、bsp_sram
@@ -297,12 +298,21 @@
   - `flash_ota.ps1`：自动编译两端、必要时由 ELF 生成 app bin、Bootloader→0x08000000、应用→0x08010000；支持 `-AppOnly/-BootOnly/-NoBuild/-DryRun/-EraseAll/-Mode`。`-EraseAll` 会擦掉 Bootloader，因此与 `-AppOnly` 互斥，擦除后默认同时烧两份。
   - 兜底：SWD `mode=UR` 复位期间连接；全片擦除 `-e all` 可救砖；**不要开 RDP/禁用 SWD**，这是唯一容易自锁的操作。
   - 编译：Bootloader text 1320B / bss 1568B；应用 text 272644B / data 66196B / bss 41652B，0 警告。
-- **下一步**：Step17 OTA 阶段2（`app_ota.c` TCP 下载 + W25Q 暂存 + 元数据 CRC + Bootloader 搬运/掉电续搬）→ Step18 验收；TF 卡到货后可加 FatFS 导出/长期日志（非必需）。
+- **Step17-OTA 阶段2（下载 + 搬运，板验通过）**：
+  - W25Q 布局：元数据 A/B `0x00100000/0x00101000`，暂存区 `0x00200000` 2MB，备份预留 `0x00400000` 2MB，断网缓存 `0x00C00000` 4MB。
+  - `app_ota.c`：巴法云下行 `{"cmd":"ota","host":...,"port":...,"size":...,"crc":"0x..."}`；关闭 MQTT、元数据置 EMPTY、预擦暂存区、`AT+CIPSTART` 普通模式按 `+IPD` 接收、1KB 边收边写 W25Q、CRC32 校验、写 READY、复位。接收环 8KB + 溢出标志；连续接收每 8KB 让出 CPU 喂狗。
+  - `ota_server.py`：电脑 TCP 9000 发送 app bin，自动打印 size/CRC 和巴法云命令；`flash_ota.ps1 -BootOnly` 现在也会由 ELF 生成 app bin。
+  - Bootloader：`boot_w25q.c`（PB3/4/5 + PG8，4MHz）、`boot_flash.c`（S4~S11，32 位编程+回读）、`boot_ota.c`（元数据 A/B + seq、暂存 CRC、搬运、回读 CRC、向量校验、DONE；擦/写循环喂 IWDG）。
+  - 板验：`[OTA] rx 341012/341012` → `ready`；`[BOOT] ota READY size=0x00053414 crc=0x9DEA14F1` → `crc ok` → `erase app` → `write 0x...` → `done` → `jump to app`；应用重新 `[CLOUD] online`。
+  - 踩坑：`boot_ota_try_update()` 前漏调 `boot_w25q_init()`，SPI1 未使能，卡在 `[BOOT] ota check`；已补初始化并给 `spi_xfer` 加超时，异常时读 0xFF → 无 OTA → 跳应用，不再死等。
+  - 当前大小：应用 text 274804B / data 66196B / bss 51460B；app bin 341012B；Bootloader text 4020B / bss 5664B。
+  - 备注：OTA 过程中 `[DHT11] no response`、`temp/humi=null` 与 OTA 无关，传感器接线/时序问题后续单独排查。
+- **下一步**：Step18 整体验收（长稳 + OTA 失败场景：坏 CRC、下载中断电、搬运中断电）；TF 卡到货后可加 FatFS 导出/长期日志（非必需）。
 
 ## 资源备忘
 
 - Flash 1MB / 主 SRAM 128KB / CCM 64KB / 外部 SRAM 1MB / W25Q128 16MB
-- 当前占用（Step16 含 W25Q 互斥，GCC `-Og`）：Flash text 272.0KB + CCM 64KB 加载镜像；主 SRAM bss+data ~41.6KB/128KB（33%）；CCM 64KB 满载（LVGL 堆）；外部 SRAM 绘制缓冲 51KB；W25Q 断网缓存占尾部 4MB，余 12MB 可放配置/资源；LwIP 移除后比 Step15b 少约 48KB Flash
+- 当前占用（Step17 OTA 阶段2，GCC `-Og`）：应用 text 274.8KB + CCM 64KB 加载镜像；app bin 341012B；Bootloader text 4KB；主 SRAM bss+data ~51.5KB/128KB（40%）；CCM 64KB 满载（LVGL 堆）；外部 SRAM 绘制缓冲 51KB；W25Q：元数据 8KB、暂存 2MB、备份预留 2MB、断网缓存 4MB，余约 8MB；LwIP 移除后比 Step15b 少约 48KB Flash
 - 浮点 printf 需链接器加 `-u _printf_float`（未加，全整数输出；cJSON 数值用字符串规避）
 - TF 卡（SDIO）启用前需将时钟树 PLL /Q 改为 7 → 48MHz
 - 以太网：**Step14 起停用**（CubeMX ETH/LwIP 已关，LwIP 源码已删）；如恢复走 git 历史，注意 PA1 仍由 B1 在 U4_RX 与 RMII_REF_CLK 间二选一

@@ -20,6 +20,7 @@
 #include "app_msg.h"
 #include "app_pack.h"
 #include "app_offline.h"
+#include "app_ota.h"
 #include "app_tasks.h"
 #include "bsp_gpio.h"
 #include "cJSON.h"
@@ -27,6 +28,7 @@
 #include "task.h"
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #define CLOUD_PKT_MAX   384
 
@@ -295,6 +297,44 @@ static void cloud_handle_cmd(const char *payload, int len)
         {
             app_tasks_log_mem();
         }
+        else if (strcmp(cmd->valuestring, "ota") == 0)
+        {
+            cJSON *host = cJSON_GetObjectItemCaseSensitive(root, "host");
+            cJSON *port = cJSON_GetObjectItemCaseSensitive(root, "port");
+            cJSON *size = cJSON_GetObjectItemCaseSensitive(root, "size");
+            cJSON *crcj = cJSON_GetObjectItemCaseSensitive(root, "crc");
+            uint32_t crc = 0u;
+            int ok = 1;
+
+            if (cJSON_IsString(crcj) && (crcj->valuestring != NULL))
+            {
+                crc = (uint32_t)strtoul(crcj->valuestring, NULL, 0);
+            }
+            else if (cJSON_IsNumber(crcj))
+            {
+                crc = (uint32_t)crcj->valuedouble;
+            }
+            else
+            {
+                ok = 0;
+            }
+
+            if (!cJSON_IsString(host) || (host->valuestring == NULL) ||
+                !cJSON_IsNumber(port) || !cJSON_IsNumber(size))
+            {
+                ok = 0;
+            }
+
+            if (ok)
+            {
+                app_ota_request(host->valuestring, (uint16_t)port->valueint,
+                                (uint32_t)size->valueint, crc);
+            }
+            else
+            {
+                log_printf("[OTA] bad cmd\r\n");
+            }
+        }
         else
         {
             log_printf("[CMD] unknown\r\n");
@@ -540,6 +580,17 @@ static int cloud_online(void)
     sensor_msg_t msg;
     int n;
     int guard;
+
+    /* OTA 优先级最高：关闭 MQTT、下载、写元数据、复位。
+     * 成功不返回；失败返回 -1，交给 BACKOFF 重连云端。 */
+    if (app_ota_pending())
+    {
+        log_printf("[OTA] begin\r\n");
+        if (app_ota_run() != 0)
+        {
+            return -1;
+        }
+    }
 
     esp_process();                 /* 先把已到达的 AT/下行字节处理掉 */
 

@@ -18,9 +18,9 @@
 
 extern UART_HandleTypeDef huart6;
 
-#define ESP_UART_RING_SIZE   1024u
+#define ESP_UART_RING_SIZE   2048u
 #define ESP_LINE_MAX         192u
-#define ESP_MQTT_RING_SIZE   512u
+#define ESP_MQTT_RING_SIZE   8192u   /* OTA 下载期间缓冲 +IPD 数据 */
 
 /* ---------------- UART 接收环形缓冲（ISR 写，任务读） ---------------- */
 static volatile uint8_t  s_uart_ring[ESP_UART_RING_SIZE];
@@ -44,6 +44,7 @@ static char              s_version[48];
 static volatile uint8_t  s_mqtt_ring[ESP_MQTT_RING_SIZE];
 static volatile uint16_t s_mqtt_head = 0;
 static volatile uint16_t s_mqtt_tail = 0;
+static volatile uint8_t  s_mqtt_overflow = 0;
 static int32_t           s_ipd_left = 0;
 
 /* ============================ 内部工具 ================================ */
@@ -58,7 +59,8 @@ static void mqtt_push(uint8_t b)
     }
     else
     {
-        /* 满了：丢最旧字节，保证流继续推进（上层会因校验失败重连） */
+        /* 满了：记录溢出并丢最旧字节，OTA 收到溢出必须中止 */
+        s_mqtt_overflow = 1;
         s_mqtt_tail = (uint16_t)((s_mqtt_tail + 1u) % ESP_MQTT_RING_SIZE);
         s_mqtt_ring[s_mqtt_head] = b;
         s_mqtt_head = next;
@@ -351,6 +353,30 @@ int esp_mqtt_available(void)
     return (s_mqtt_tail != s_mqtt_head) ? 1 : 0;
 }
 
+int esp_mqtt_read_buf(uint8_t *buf, int maxlen)
+{
+    int n = 0;
+
+    if (buf == NULL || maxlen <= 0)
+    {
+        return 0;
+    }
+
+    while (n < maxlen && s_mqtt_tail != s_mqtt_head)
+    {
+        buf[n++] = s_mqtt_ring[s_mqtt_tail];
+        s_mqtt_tail = (uint16_t)((s_mqtt_tail + 1u) % ESP_MQTT_RING_SIZE);
+    }
+    return n;
+}
+
+int esp_mqtt_take_overflow(void)
+{
+    int v = (int)s_mqtt_overflow;
+    s_mqtt_overflow = 0;
+    return v;
+}
+
 const char *esp_version(void)
 {
     return s_version;
@@ -363,6 +389,7 @@ void esp_flush(void)
     s_uart_tail = 0;
     s_mqtt_head = 0;
     s_mqtt_tail = 0;
+    s_mqtt_overflow = 0;
     s_ipd_left = 0;
     s_line_len = 0;
     s_got_prompt = 0;
