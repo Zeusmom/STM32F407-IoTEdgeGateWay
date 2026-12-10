@@ -402,13 +402,42 @@ static const app_task_def_t s_task_table[] =
     { vWatchdogTask,"wdg",     256,   1 },   /* 1s 喂狗，IWDG 约 8s 超时 */
 };
 
+static TaskHandle_t s_task_handles[sizeof(s_task_table) / sizeof(s_task_table[0])];
+
 void app_tasks_create(void)
 {
     for (uint32_t i = 0; i < sizeof(s_task_table) / sizeof(s_task_table[0]); i++)
     {
         BaseType_t r = xTaskCreate(s_task_table[i].fn, s_task_table[i].name,
                                    s_task_table[i].stack_words, NULL,
-                                   s_task_table[i].prio, NULL);
+                                   s_task_table[i].prio, &s_task_handles[i]);
         configASSERT(r == pdPASS);
     }
+}
+
+void app_tasks_log_mem(void)
+{
+    lv_mem_monitor_t mon;
+    UBaseType_t i;
+
+    log_printf("[MEM] FreeRTOS heap free=%lu min=%lu\r\n",
+               (unsigned long)xPortGetFreeHeapSize(),
+               (unsigned long)xPortGetMinimumEverFreeHeapSize());
+
+    for (i = 0; i < (UBaseType_t)(sizeof(s_task_table) / sizeof(s_task_table[0])); i++)
+    {
+        if (s_task_handles[i] != NULL)
+        {
+            log_printf("[MEM] %-6s stack_free=%lu words\r\n",
+                       s_task_table[i].name,
+                       (unsigned long)uxTaskGetStackHighWaterMark(s_task_handles[i]));
+        }
+    }
+
+    lv_mem_monitor(&mon);
+    log_printf("[MEM] LVGL total=%lu free=%lu max_used=%lu frag=%u%%\r\n",
+               (unsigned long)mon.total_size,
+               (unsigned long)mon.free_size,
+               (unsigned long)mon.max_used,
+               (unsigned)mon.frag_pct);
 }

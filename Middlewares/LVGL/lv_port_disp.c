@@ -3,11 +3,11 @@
   * @file    lv_port_disp.c
   * @brief   LVGL 显示端口实现
   *
-  *  布局（外部 SRAM 1MB 头部）：
+  *  布局（外部 SRAM 1MB 头部，双缓冲共 51,200B）：
   *    0x68000000 ~ 0x680063FF  draw buffer 1（320 x 40 x 2B = 25600B）
-  *    0x68006400 ~ 0x6800C7FF  draw buffer 2（双缓冲，小撕裂 + 直写不等待）
-  *    0x68010000 ~ ...         LVGL 内核堆（lv_mem_sram.c）
+  *    0x68006400 ~ 0x6800C7FF  draw buffer 2（双缓冲）
   *
+  *  LVGL 内核堆在 CCM（lv_conf.h 的 LV_ATTRIBUTE_LARGE_RAM_ARRAY）。
   *  flush：lcd_blit() 设置 ILI9341 地址窗口后整块写入，CPU 直写 FSMC。
   ******************************************************************************
   */

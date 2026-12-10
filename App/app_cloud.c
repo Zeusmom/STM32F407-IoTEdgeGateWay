@@ -20,6 +20,7 @@
 #include "app_msg.h"
 #include "app_pack.h"
 #include "app_offline.h"
+#include "app_tasks.h"
 #include "bsp_gpio.h"
 #include "cJSON.h"
 #include "FreeRTOS.h"
@@ -289,6 +290,10 @@ static void cloud_handle_cmd(const char *payload, int len)
             if (sec > 300) sec = 300;
             s_pub_ms = (uint32_t)sec * 1000u;
             log_printf("[CMD] interval=%ds\r\n", sec);
+        }
+        else if (strcmp(cmd->valuestring, "mem") == 0)
+        {
+            app_tasks_log_mem();
         }
         else
         {

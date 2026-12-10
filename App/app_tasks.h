@@ -18,6 +18,9 @@ extern "C" {
 /* 创建全部应用任务（内部含任务优先级/栈大小集中定义） */
 void app_tasks_create(void);
 
+/* 内存审计：打印 FreeRTOS 堆余量、各任务栈高水位、LVGL 堆使用 */
+void app_tasks_log_mem(void);
+
 /* LVGL 时间基准：TIM7 1ms 中断回调调用（内部 lv_tick_inc(1)，中断安全） */
 void app_lvgl_tick_1ms(void);
 
