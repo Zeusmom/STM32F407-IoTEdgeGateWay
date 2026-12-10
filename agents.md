@@ -35,7 +35,7 @@
 | **Step16-断网续传** | **W25Q128 环形缓存（CRC + 两步提交 + 补传）** | ✅ 板验通过：离线按 10s 缓存、重连 FIFO 补传、掉电后 pending 保留；4MB/16384 条，满时丢新保旧 |
 | **Step17-IWDG** | **独立看门狗（寄存器实现）** | ✅ 板验通过（稳定运行不复位）：PR=4/RLR=4000≈8s，`wdg` 任务 1s 喂狗；未做“强制挂死→复位”反向验证 |
 | **Step17-OTA(阶段1)** | **Bootloader 分区与跳转** | ✅ 板验通过：Bootloader@0x08000000/64KB，Application@0x08010000/960KB；非法向量停在 Bootloader，合法向量跳转应用 |
-| **Step17-OTA(阶段2)** | **OTA 下载 + W25Q 暂存 + Bootloader 搬运** | ✅ 板验通过：巴法云下发 ota 命令，TCP 9000 下载 341012B/CRC 0x9DEA14F1；Bootloader 校验、擦 S4~S11、搬运、回读、DONE 后跳转，应用重新在线 |
+| **Step17-OTA(阶段2)** | **OTA 下载 + W25Q 暂存 + Bootloader 搬运** | ✅ 正常路径板验通过：巴法云下发 ota 命令，TCP 9000 下载 341012B/CRC 0x9DEA14F1；Bootloader 校验、擦 S4~S11、搬运、回读、DONE 后跳转，应用重新在线；失败场景 F1 待重测、F2 通过、F3~F5 等待 |
 
 架构现状：
 - `BSP/`：bsp_gpio、bsp_uart、bsp_dht11、bsp_spi1_w25q、bsp_i2c_at24c02、bsp_lcd、bsp_touch、bsp_sram
@@ -307,6 +307,7 @@
   - 踩坑：`boot_ota_try_update()` 前漏调 `boot_w25q_init()`，SPI1 未使能，卡在 `[BOOT] ota check`；已补初始化并给 `spi_xfer` 加超时，异常时读 0xFF → 无 OTA → 跳应用，不再死等。
   - 当前大小：应用 text 274804B / data 66196B / bss 51460B；app bin 341012B；Bootloader text 4020B / bss 5664B。
   - 备注：OTA 过程中 `[DHT11] no response`、`temp/humi=null` 与 OTA 无关，传感器接线/时序问题后续单独排查。
+  - OTA 失败场景：F1（坏 CRC）**未有效验证**——服务器未连通，日志只到 `[OTA] tcp connect failed`，没有进入下载/CRC 校验；F2（服务器未开）通过，`tcp connect failed` 后自动重连；F3 下载中断电、F4 搬运中断电、F5 重复 OTA **等待测试**。
 - **下一步**：Step18 整体验收（长稳 + OTA 失败场景：坏 CRC、下载中断电、搬运中断电）；TF 卡到货后可加 FatFS 导出/长期日志（非必需）。
 
 ## 资源备忘
