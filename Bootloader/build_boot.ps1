@@ -1,0 +1,38 @@
+$ErrorActionPreference = "Stop"
+
+$proj = "D:\EveryProject\STM32F4Project\IoTEdgeGateway"
+$tool = "D:\File\STM32CubeIDE_2.2.0\STM32CubeIDE\plugins\com.st.stm32cube.ide.mcu.externaltools.gnu-tools-for-stm32.14.3.rel1.win32_1.0.100.202602081740\tools\bin"
+$gcc = "$tool\arm-none-eabi-gcc.exe"
+$objcopy = "$tool\arm-none-eabi-objcopy.exe"
+$size = "$tool\arm-none-eabi-size.exe"
+
+$objdir = "$proj\Bootloader\build_obj"
+$outdir = "$proj\Bootloader\build_out"
+Remove-Item $objdir, $outdir -Recurse -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Path $objdir, $outdir -Force | Out-Null
+
+$common = @("-mcpu=cortex-m4", "-mthumb", "-mfpu=fpv4-sp-d16", "-mfloat-abi=hard",
+    "-DSTM32F407xx",
+    "-I$proj\Core\Inc",
+    "-I$proj\Drivers\CMSIS\Device\ST\STM32F4xx\Include",
+    "-I$proj\Drivers\CMSIS\Include",
+    "-Og", "-Wall", "-fdata-sections", "-ffunction-sections", "-g3")
+
+& $gcc @common -c "$proj\Bootloader\boot_main.c" -o "$objdir\boot_main.o"
+if ($LASTEXITCODE -ne 0) { Write-Host "COMPILE FAILED"; exit 1 }
+
+& $gcc @common -x assembler-with-cpp -c "$proj\Core\Startup\startup_stm32f407zgtx.s" -o "$objdir\startup.o"
+if ($LASTEXITCODE -ne 0) { Write-Host "ASSEMBLE FAILED"; exit 1 }
+
+& $gcc @common "$objdir\boot_main.o" "$objdir\startup.o" `
+    -T "$proj\Bootloader\STM32F407ZGTX_BOOT.ld" `
+    "-Wl,-Map=$outdir\Bootloader.map" "-Wl,--gc-sections" `
+    "-specs=nano.specs" "-specs=nosys.specs" `
+    -o "$outdir\Bootloader.elf"
+if ($LASTEXITCODE -ne 0) { Write-Host "LINK FAILED"; exit 1 }
+
+& $objcopy -O binary "$outdir\Bootloader.elf" "$outdir\Bootloader.bin"
+if ($LASTEXITCODE -ne 0) { Write-Host "OBJCOPY FAILED"; exit 1 }
+
+Write-Host "BOOT BUILD OK"
+& $size "$outdir\Bootloader.elf"

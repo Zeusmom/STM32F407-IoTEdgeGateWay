@@ -34,6 +34,7 @@
 | **Step14c-远程控制** | **巴法云下行命令解析** | ✅ 板验通过：`led`/`beep`/`interval` + 纯文本 `on/off`；修复 payload 未跳过主题、兼容控制台 `"{""cmd"":...}"` 转义格式 |
 | **Step16-断网续传** | **W25Q128 环形缓存（CRC + 两步提交 + 补传）** | ✅ 板验通过：离线按 10s 缓存、重连 FIFO 补传、掉电后 pending 保留；4MB/16384 条，满时丢新保旧 |
 | **Step17-IWDG** | **独立看门狗（寄存器实现）** | ✅ 板验通过（稳定运行不复位）：PR=4/RLR=4000≈8s，`wdg` 任务 1s 喂狗；未做“强制挂死→复位”反向验证 |
+| **Step17-OTA(阶段1)** | **Bootloader 分区与跳转** | ✅ 板验通过：Bootloader@0x08000000/64KB，Application@0x08010000/960KB；非法向量停在 Bootloader，合法向量跳转应用 |
 
 架构现状：
 - `BSP/`：bsp_gpio、bsp_uart、bsp_dht11、bsp_spi1_w25q、bsp_i2c_at24c02、bsp_lcd、bsp_touch、bsp_sram
@@ -284,7 +285,19 @@
   - **并发修复（掉电归零的真因）**：`storage_selftest()`（sensor，prio 2）与 `offline_cache_init()`（cloud，prio 2）会同时操作 SPI1，片选/字节交错导致上电扫描读到脏数据、`pending=0`；随后首次写缓存又擦掉 sector 0。`bsp_spi1_w25q.c` 增加 `s_w25_lock` 互斥，`main.c` 在创建任务前 `w25_init()` 建锁，所有 W25Q API 串行化。
   - 验证：离线 60s 产生 `[CACHE] save pending=N`，恢复后 `[CACHE] replay seq=... left=...` 递减到 0；整板掉电重启后 `[CACHE] init pending=N` 保留，联网继续补传。加锁后掉电前 4 条 pending、重启仍为 4，补传从 `seq=5` 开始、`left=3`——`seq` 是全局单调记录号（历史 SENT 记录已把 max_seq 推到 4），不是 pending 下标，属正常。
   - 编译：text 272028B / data 66196B / bss 41628B，0 警告。
-- **下一步**：Step17 OTA（IWDG 已完成）→ Step18 验收；TF 卡到货后可加 FatFS 导出/长期日志（非必需）。
+- **内存审计（mem 命令，板验数据）**：
+  - 新增 `{"cmd":"mem"}`：打印 FreeRTOS 堆余量/历史最小值、各任务栈高水位、LVGL 堆使用，便于后续缩栈/缩堆前先看真实数据。
+  - 实测：FreeRTOS heap free=14616B / min=14064B；栈余量 key=366、sensor=344、cloud=800、gui=1590、wdg=233 字；LVGL total=65536 / free=59056 / max_used=2885 / frag=1%。
+  - 结论：主 SRAM、Flash、外挂 SRAM 均无压力；本轮不做缩栈/缩堆，CCM 64KB 与 2×40 行双缓冲保持不变。
+- **Step17-OTA 阶段1（Bootloader，板验通过）**：
+  - 分区：Bootloader `0x08000000~0x0800FFFF`（64KB，S0~S3）；Application `0x08010000~0x080FFFFF`（960KB，S4~S11）。OTA 永远不会擦除 Bootloader。
+  - `Bootloader/boot_main.c`：裸机 HSI 16MHz，只用 USART1(PA9/PA10) 日志 + PE3 错误指示 + 应用向量校验 + 跳转；提供 `SystemInit` 和 FreeRTOS 三个异常入口空实现，不依赖 HAL/FreeRTOS/LVGL。
+  - 应用：`STM32F407ZGTX_FLASH.ld` 改为 ORIGIN=0x08010000 / LENGTH=960K；`main()` 首行 `SCB->VTOR=0x08010000`，确保中断向量指向应用。
+  - 板验：应用区未烧好时读到 `sp=0xFA0FF181 pc=0xF8A6F881` → `invalid app`，停在 Bootloader 闪 PE3；烧好应用后 `sp=0x20020000 pc=0x08043CE5` → `jump to app`，应用正常启动。
+  - `flash_ota.ps1`：自动编译两端、必要时由 ELF 生成 app bin、Bootloader→0x08000000、应用→0x08010000；支持 `-AppOnly/-BootOnly/-NoBuild/-DryRun/-EraseAll/-Mode`。`-EraseAll` 会擦掉 Bootloader，因此与 `-AppOnly` 互斥，擦除后默认同时烧两份。
+  - 兜底：SWD `mode=UR` 复位期间连接；全片擦除 `-e all` 可救砖；**不要开 RDP/禁用 SWD**，这是唯一容易自锁的操作。
+  - 编译：Bootloader text 1320B / bss 1568B；应用 text 272644B / data 66196B / bss 41652B，0 警告。
+- **下一步**：Step17 OTA 阶段2（`app_ota.c` TCP 下载 + W25Q 暂存 + 元数据 CRC + Bootloader 搬运/掉电续搬）→ Step18 验收；TF 卡到货后可加 FatFS 导出/长期日志（非必需）。
 
 ## 资源备忘
 

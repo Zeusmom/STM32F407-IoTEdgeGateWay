@@ -3,6 +3,10 @@ Debug/
 .codebuddy/build_obj/
 .codebuddy/build_out/
 
+# OTA Bootloader 构建产物
+Bootloader/build_obj/
+Bootloader/build_out/
+
 # IDE 本地配置（可选保留，按需放开）
 .metadata/
 .settings/

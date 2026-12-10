@@ -47,7 +47,8 @@ MEMORY
 {
   CCMRAM    (xrw)    : ORIGIN = 0x10000000,   LENGTH = 64K
   RAM    (xrw)    : ORIGIN = 0x20000000,   LENGTH = 128K
-  FLASH    (rx)    : ORIGIN = 0x8000000,   LENGTH = 1024K
+  /* OTA：前 64KB 留给 Bootloader，应用从 0x08010000 开始 */
+  FLASH    (rx)    : ORIGIN = 0x8010000,   LENGTH = 960K
 }
 
 /* Sections */

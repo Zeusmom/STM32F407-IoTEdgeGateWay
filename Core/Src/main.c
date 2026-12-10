@@ -83,7 +83,8 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
-
+  /* OTA：应用区偏移 64KB，必须在任何中断使能前把向量表指到应用区 */
+  SCB->VTOR = 0x08010000U;
   /* USER CODE END 1 */
 
   /* MCU Configuration--------------------------------------------------------*/
