@@ -727,6 +727,11 @@ const char *app_cloud_host(void)
     return MQTT_BROKER_HOST;
 }
 
+const char *app_cloud_topic(void)
+{
+    return CLOUD_TOPIC_SET;
+}
+
 void vCloudTask(void *pvParameters)
 {
     (void)pvParameters;

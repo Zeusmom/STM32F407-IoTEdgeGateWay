@@ -34,6 +34,9 @@ const char *app_cloud_ip(void);
 /* 当前连接的云端地址（mqtt.bemfa.com / 本机 IP） */
 const char *app_cloud_host(void);
 
+/* 当前订阅/下行的基础主题（如 DEMOTEST） */
+const char *app_cloud_topic(void);
+
 #ifdef __cplusplus
 }
 #endif

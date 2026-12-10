@@ -9,6 +9,18 @@
 
 #include <stdint.h>
 
+typedef enum
+{
+    APP_OTA_IDLE = 0,
+    APP_OTA_DOWNLOAD,
+    APP_OTA_READY,
+    APP_OTA_ERROR,
+} app_ota_state_t;
+
+/* GUI 读取的 OTA 状态与进度（0~100） */
+app_ota_state_t app_ota_get_state(void);
+uint32_t app_ota_get_progress(void);
+
 /* 下行命令注册请求；参数校验失败时只打印日志 */
 void app_ota_request(const char *host, uint16_t port, uint32_t size, uint32_t crc);
 

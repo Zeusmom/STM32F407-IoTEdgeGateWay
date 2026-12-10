@@ -41,6 +41,10 @@ static ota_request_t s_req;
 /* 1KB 接收缓冲放静态区，避免撑爆 cloud 任务 4KB 栈 */
 static uint8_t s_rx_buf[OTA_CHUNK_SIZE];
 
+/* GUI 轮询用，只在本任务写、GUI 任务读 */
+static volatile app_ota_state_t s_ota_state = APP_OTA_IDLE;
+static volatile uint32_t s_ota_progress = 0u;
+
 static int meta_valid(const ota_meta_t *m)
 {
     if (m->magic != OTA_META_MAGIC)
@@ -105,6 +109,8 @@ void app_ota_request(const char *host, uint16_t port, uint32_t size, uint32_t cr
     s_req.size = size;
     s_req.crc = crc;
     s_req.pending = 1u;
+    s_ota_state = APP_OTA_IDLE;
+    s_ota_progress = 0u;
 
     log_printf("[OTA] request %s:%u size=%lu crc=%08lX\r\n",
                s_req.host, (unsigned)s_req.port,
@@ -116,11 +122,22 @@ int app_ota_pending(void)
     return (s_req.pending != 0u) ? 1 : 0;
 }
 
+app_ota_state_t app_ota_get_state(void)
+{
+    return s_ota_state;
+}
+
+uint32_t app_ota_get_progress(void)
+{
+    return s_ota_progress;
+}
+
 static int ota_fail(void)
 {
     (void)esp_cmd("AT+CIPCLOSE\r\n", "OK", 2000u);
     esp_flush();
     esp_clear_link_lost();
+    s_ota_state = APP_OTA_ERROR;
     log_printf("[OTA] failed\r\n");
     return -1;
 }
@@ -136,6 +153,8 @@ int app_ota_run(void)
     uint32_t yield_cnt = 0u;
 
     s_req.pending = 0u;
+    s_ota_state = APP_OTA_DOWNLOAD;
+    s_ota_progress = 0u;
 
     log_printf("[OTA] start %s:%u size=%lu\r\n",
                s_req.host, (unsigned)s_req.port, (unsigned long)s_req.size);
@@ -202,6 +221,7 @@ int app_ota_run(void)
             }
             crc = ota_crc32_update(crc, s_rx_buf, (uint32_t)n);
             got += (uint32_t)n;
+            s_ota_progress = (s_req.size != 0u) ? (got * 100u) / s_req.size : 100u;
             last_tick = (uint32_t)xTaskGetTickCount();
 
             if ((got == s_req.size) || ((got / OTA_PROGRESS_STEP) != ((got - (uint32_t)n) / OTA_PROGRESS_STEP)))
@@ -243,15 +263,19 @@ int app_ota_run(void)
     {
         log_printf("[OTA] crc mismatch got=%08lX want=%08lX\r\n",
                    (unsigned long)crc, (unsigned long)s_req.crc);
+        s_ota_state = APP_OTA_ERROR;
         return -1;
     }
 
     if (meta_write(OTA_ST_READY, s_req.size, crc) != 0)
     {
         log_printf("[OTA] meta write failed\r\n");
+        s_ota_state = APP_OTA_ERROR;
         return -1;
     }
 
+    s_ota_progress = 100u;
+    s_ota_state = APP_OTA_READY;
     log_printf("[OTA] ready, reboot to apply\r\n");
     vTaskDelay(pdMS_TO_TICKS(200));
     NVIC_SystemReset();

@@ -49,7 +49,7 @@ static uint32_t s_sensor_seq = 0;
 #define SENSOR_SIMULATE      0
 
 /* ============================ 按键 + 心跳任务 ============================= */
-/* 10ms 周期扫描（key_scan 内部消抖），KEY0~2 翻转 LED0~2，KEY3 翻转蜂鸣器；
+/* 10ms 周期扫描（key_scan 内部消抖）：KEY0 翻转 LED0，KEY1/KEY2 翻页，KEY3 蜂鸣器；
  * 每秒一条心跳日志（FreeRTOS tick 驱动，同时报告 TIM7 计数用于交叉验证）。 */
 static void vKeyTask(void *pvParameters)
 {
@@ -65,8 +65,8 @@ static void vKeyTask(void *pvParameters)
         switch (ev)
         {
             case KEY0_EVENT: LED0_TOGGLE(); log_printf("[KEY] KEY0 -> LED0 toggle\r\n"); break;
-            case KEY1_EVENT: LED1_TOGGLE(); log_printf("[KEY] KEY1 -> LED1 toggle\r\n"); break;
-            case KEY2_EVENT: LED2_TOGGLE(); log_printf("[KEY] KEY2 -> LED2 toggle\r\n"); break;
+            case KEY1_EVENT: gui_home_page_request(-1); log_printf("[KEY] KEY1 -> page prev\r\n"); break;
+            case KEY2_EVENT: gui_home_page_request(1);  log_printf("[KEY] KEY2 -> page next\r\n"); break;
             case KEY3_EVENT: BEEP_TOGGLE(); log_printf("[KEY] KEY3 -> BEEP toggle\r\n"); break;
             default: break;
         }
@@ -306,6 +306,7 @@ static void vGuiTask(void *pvParameters)
     for (;;)
     {
         lv_timer_handler();               /* LVGL 任务处理（刷新/输入/动画） */
+        gui_home_process();               /* 翻页请求 + 系统页周期刷新 */
 
         /* 非阻塞取最新快照（发布/订阅模型，见 app_msg.h）。
          * LVGL 单任务模型：lv_* 调用只在本任务，取数只是数据搬运不碰 lv。 */
