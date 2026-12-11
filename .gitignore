@@ -1,0 +1,30 @@
+# CubeIDE 构建产物
+Debug/
+.codebuddy/build_obj/
+.codebuddy/build_out/
+
+# OTA Bootloader 构建产物
+Bootloader/build_obj/
+Bootloader/build_out/
+
+# IDE 本地配置（可选保留，按需放开）
+.metadata/
+.settings/
+
+# 临时文件
+*.tmp
+*.bak
+
+# 本机私有配置（WiFi 密码 / MQTT 私钥）
+App/Config/app_secrets.h
+
+# 本地过程记录与调试配置，不进入公开发布
+agents.md
+*.launch
+STM32F407ZGTX_RAM.ld
+.screenshots/
+*.log
+*DEBUG*.txt
+
+# 独立公开发布快照（不含本地 Git 历史）
+.public-release/

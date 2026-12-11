@@ -1,0 +1,833 @@
+/**
+  ******************************************************************************
+  * @file    app_cloud.c
+  * @brief   ESP8266 WiFi 上云任务（AT + 手搓 MQTT，普通模式非透传）
+  *
+  *  状态机：
+  *    PROBE -> WIFI -> TCP -> MQTT_CONN -> SUB -> ONLINE
+  *    任一环节失败 -> BACKOFF(5s) -> PROBE（连续 3 次失败 AT+RST）
+  *
+  *  与原有业务层的衔接：
+  *    - 采集侧仍走 app_sensor_publish 的发布/订阅快照
+  *    - 上报载荷仍由 app_pack_sensor_json 生成（cJSON 传感器 JSON）
+  *    - topic 与 Step15b 完全一致，PC 上的 mosquitto_sub/pub 命令不用改
+  ******************************************************************************
+  */
+#include "app_cloud.h"
+#include "app_config.h"
+#include "bsp_esp8266.h"
+#include "bsp_uart.h"
+#include "app_msg.h"
+#include "app_pack.h"
+#include "app_offline.h"
+#include "app_ota.h"
+#include "app_tasks.h"
+#include "bsp_gpio.h"
+#include "cJSON.h"
+#include "FreeRTOS.h"
+#include "task.h"
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#define CLOUD_PKT_MAX   384
+
+typedef enum
+{
+    ST_PROBE = 0,
+    ST_WIFI,
+    ST_TCP,
+    ST_MQTT,
+    ST_SUB,
+    ST_ONLINE,
+    ST_BACKOFF,
+} cloud_state_t;
+
+static volatile cloud_state_t s_state = ST_PROBE;
+static uint32_t s_next_tick = 0;
+static uint32_t s_fail_cnt = 0;
+
+static uint32_t s_last_pub_seq = 0;
+static uint32_t s_pub_cnt = 0;
+static uint32_t s_last_pub_ms = 0;
+static uint32_t s_last_cache_ms = 0;
+static uint32_t s_pub_ms = CLOUD_PUB_MS;   /* 可被下行 interval 命令修改 */
+static uint32_t s_last_ping = 0;
+static uint8_t  s_pong = 0;
+
+static char     s_json[APP_PACK_JSON_SIZE];
+static uint8_t  s_pkt[CLOUD_PKT_MAX];
+static char     s_ip[20];
+
+static uint32_t now_ms(void)
+{
+    return (uint32_t)xTaskGetTickCount();
+}
+
+/* ============================ MQTT 组包 =============================== */
+
+static int mqtt_rem_encode(uint8_t *p, uint32_t rem)
+{
+    int n = 0;
+    do
+    {
+        uint8_t b = (uint8_t)(rem % 128u);
+        rem /= 128u;
+        if (rem > 0u) b |= 0x80u;
+        p[n++] = b;
+    } while (rem > 0u);
+    return n;
+}
+
+/* CONNECT（MQTT 3.1.1，clean session，无用户名密码） */
+static int mqtt_build_connect(uint8_t *buf, int cap)
+{
+    int idlen = (int)strlen(CLOUD_CLIENT_ID);
+    uint32_t rem = 10u + 2u + (uint32_t)idlen;
+    int pos = 0;
+
+    if (cap < (int)(2u + rem)) return -1;
+
+    buf[pos++] = 0x10;
+    pos += mqtt_rem_encode(&buf[pos], rem);
+
+    buf[pos++] = 0x00;
+    buf[pos++] = 0x04;
+    memcpy(&buf[pos], "MQTT", 4); pos += 4;
+    buf[pos++] = 0x04;                                  /* 协议级别 3.1.1 */
+    buf[pos++] = 0x02;                                  /* clean session */
+    buf[pos++] = (uint8_t)((CLOUD_KEEPALIVE_S >> 8) & 0xFFu);
+    buf[pos++] = (uint8_t)(CLOUD_KEEPALIVE_S & 0xFFu);
+
+    buf[pos++] = 0x00;
+    buf[pos++] = (uint8_t)idlen;
+    memcpy(&buf[pos], CLOUD_CLIENT_ID, (size_t)idlen); pos += idlen;
+
+    return pos;
+}
+
+/* SUBSCRIBE（QoS0） */
+static int mqtt_build_subscribe(uint8_t *buf, int cap, const char *topic)
+{
+    int tl = (int)strlen(topic);
+    uint32_t rem = 2u + 2u + (uint32_t)tl + 1u;
+    int pos = 0;
+
+    if (cap < (int)(2u + rem)) return -1;
+
+    buf[pos++] = 0x82;
+    pos += mqtt_rem_encode(&buf[pos], rem);
+    buf[pos++] = 0x00;
+    buf[pos++] = 0x01;                                  /* packet id */
+    buf[pos++] = 0x00;
+    buf[pos++] = (uint8_t)tl;
+    memcpy(&buf[pos], topic, (size_t)tl); pos += tl;
+    buf[pos++] = 0x00;                                  /* requested QoS0 */
+
+    return pos;
+}
+
+/* PUBLISH（QoS0） */
+static int mqtt_build_publish(uint8_t *buf, int cap, const char *topic,
+                              const char *payload, int plen)
+{
+    int tl = (int)strlen(topic);
+    uint32_t rem = 2u + (uint32_t)tl + (uint32_t)plen;
+    int pos = 0;
+
+    if (cap < (int)(2u + rem)) return -1;
+
+    buf[pos++] = 0x30;
+    pos += mqtt_rem_encode(&buf[pos], rem);
+    buf[pos++] = 0x00;
+    buf[pos++] = (uint8_t)tl;
+    memcpy(&buf[pos], topic, (size_t)tl); pos += tl;
+    memcpy(&buf[pos], payload, (size_t)plen); pos += plen;
+
+    return pos;
+}
+
+/* 读一个完整 MQTT 包（固定头 + 变长长度 + 载荷）。
+ * 一旦开始读就必须读完，半包超时返回负值（调用方按断链处理）。 */
+static int mqtt_read_packet(uint8_t *buf, int cap, uint32_t timeout_ms)
+{
+    uint32_t start = now_ms();
+    uint32_t rem = 0, mul = 1;
+    uint8_t  b;
+    int      n = 0;
+    int      cnt = 0;
+
+    while (esp_mqtt_read(&b) == 0)
+    {
+        if ((now_ms() - start) > timeout_ms) return -1;
+        esp_process();
+        vTaskDelay(1);
+    }
+    buf[n++] = b;
+
+    do
+    {
+        while (esp_mqtt_read(&b) == 0)
+        {
+            if ((now_ms() - start) > timeout_ms) return -2;
+            esp_process();
+            vTaskDelay(1);
+        }
+        if (n < cap) buf[n++] = b;
+        rem += (uint32_t)(b & 0x7Fu) * mul;
+        mul *= 128u;
+        cnt++;
+        if (cnt > 4) return -3;
+    } while ((b & 0x80u) != 0u);
+
+    while (rem > 0u)
+    {
+        while (esp_mqtt_read(&b) == 0)
+        {
+            if ((now_ms() - start) > timeout_ms) return -4;
+            esp_process();
+            vTaskDelay(1);
+        }
+        if (n < cap) buf[n++] = b;
+        rem--;
+    }
+
+    return n;
+}
+
+/* 判断下行 val 是否表示“开” */
+static int cmd_val_on(const cJSON *val)
+{
+    if (val == NULL) return 0;
+    if (cJSON_IsNumber(val)) return (val->valueint != 0);
+    if (cJSON_IsBool(val))   return cJSON_IsTrue(val);
+    if (cJSON_IsString(val))
+    {
+        return (strcmp(val->valuestring, "on") == 0 ||
+                strcmp(val->valuestring, "1") == 0);
+    }
+    return 0;
+}
+
+/* 兼容巴法云控制台的转义格式："{\"\"cmd\"\":...}" → {"cmd":...} */
+static void cloud_cmd_unescape(char *s)
+{
+    size_t n = strlen(s);
+    char *p;
+
+    if (n >= 2u && s[0] == '"' && s[n - 1u] == '"')
+    {
+        memmove(s, s + 1, n - 2u);
+        s[n - 2u] = '\0';
+    }
+    p = s;
+    while ((p = strstr(p, "\"\"")) != NULL)
+    {
+        *p = '"';
+        memmove(p + 1, p + 2, strlen(p + 2) + 1u);
+    }
+}
+
+/* 下行命令：
+ *   {"cmd":"led","val":1}        LED0 开/关
+ *   {"cmd":"beep","val":1}       蜂鸣器响 200ms
+ *   {"cmd":"interval","val":30}  上报周期改为 30s（限制 10~300s）
+ *   纯文本 "on" / "off"          直接控制 LED0
+ */
+static void cloud_handle_cmd(const char *payload, int len)
+{
+    char buf[160];
+    cJSON *root;
+    cJSON *cmd;
+    cJSON *val;
+
+    if (len <= 0) return;
+    if (len >= (int)sizeof(buf)) len = (int)sizeof(buf) - 1;
+    memcpy(buf, payload, (size_t)len);
+    buf[len] = '\0';
+
+    root = cJSON_Parse(buf);
+    if (root == NULL)
+    {
+        /* 巴法云控制台会把 JSON 再包一层引号并双写内部引号 */
+        cloud_cmd_unescape(buf);
+        root = cJSON_Parse(buf);
+    }
+    if (root == NULL)
+    {
+        if (strcmp(buf, "on") == 0)       { LED0_ON();  log_printf("[CMD] led=1\r\n"); }
+        else if (strcmp(buf, "off") == 0) { LED0_OFF(); log_printf("[CMD] led=0\r\n"); }
+        return;
+    }
+
+    cmd = cJSON_GetObjectItemCaseSensitive(root, "cmd");
+    val = cJSON_GetObjectItemCaseSensitive(root, "val");
+
+    if (cJSON_IsString(cmd) && cmd->valuestring != NULL)
+    {
+        if (strcmp(cmd->valuestring, "led") == 0)
+        {
+            if (cmd_val_on(val)) { LED0_ON();  log_printf("[CMD] led=1\r\n"); }
+            else                 { LED0_OFF(); log_printf("[CMD] led=0\r\n"); }
+        }
+        else if (strcmp(cmd->valuestring, "beep") == 0)
+        {
+            /* 缺省 val 视为响一声 */
+            if ((val == NULL) || cmd_val_on(val))
+            {
+                BEEP_ON();
+                vTaskDelay(pdMS_TO_TICKS(200));
+                BEEP_OFF();
+                log_printf("[CMD] beep\r\n");
+            }
+            else
+            {
+                BEEP_OFF();
+            }
+        }
+        else if (strcmp(cmd->valuestring, "interval") == 0 && cJSON_IsNumber(val))
+        {
+            int sec = val->valueint;
+            if (sec < 10)  sec = 10;    /* 巴法云免费版约 10 条/分钟（含心跳） */
+            if (sec > 300) sec = 300;
+            s_pub_ms = (uint32_t)sec * 1000u;
+            log_printf("[CMD] interval=%ds\r\n", sec);
+        }
+        else if (strcmp(cmd->valuestring, "mem") == 0)
+        {
+            app_tasks_log_mem();
+        }
+        else if (strcmp(cmd->valuestring, "ota") == 0)
+        {
+            cJSON *host = cJSON_GetObjectItemCaseSensitive(root, "host");
+            cJSON *port = cJSON_GetObjectItemCaseSensitive(root, "port");
+            cJSON *size = cJSON_GetObjectItemCaseSensitive(root, "size");
+            cJSON *crcj = cJSON_GetObjectItemCaseSensitive(root, "crc");
+            uint32_t crc = 0u;
+            int ok = 1;
+
+            if (cJSON_IsString(crcj) && (crcj->valuestring != NULL))
+            {
+                crc = (uint32_t)strtoul(crcj->valuestring, NULL, 0);
+            }
+            else if (cJSON_IsNumber(crcj))
+            {
+                crc = (uint32_t)crcj->valuedouble;
+            }
+            else
+            {
+                ok = 0;
+            }
+
+            if (!cJSON_IsString(host) || (host->valuestring == NULL) ||
+                !cJSON_IsNumber(port) || !cJSON_IsNumber(size))
+            {
+                ok = 0;
+            }
+
+            if (ok)
+            {
+                app_ota_request(host->valuestring, (uint16_t)port->valueint,
+                                (uint32_t)size->valueint, crc);
+            }
+            else
+            {
+                log_printf("[OTA] bad cmd\r\n");
+            }
+        }
+        else
+        {
+            log_printf("[CMD] unknown\r\n");
+        }
+    }
+
+    cJSON_Delete(root);
+}
+
+/* 处理下行 PUBLISH：打印主题与载荷，并执行命令 */
+static void handle_publish(const uint8_t *pkt, int n)
+{
+    int pos = 1;
+    int tpos;
+    int tl;
+    int qos;
+
+    while (pos < n && (pkt[pos] & 0x80u) != 0u) pos++;
+    pos++;                                  /* 跳过剩余长度最后一个字节 */
+    if (pos + 2 > n) return;
+
+    tpos = pos;
+    tl = ((int)pkt[tpos] << 8) | (int)pkt[tpos + 1];
+    pos = tpos + 2;
+    if (pos + tl > n) return;
+
+    qos = (pkt[0] >> 1) & 0x03;
+    pos += tl;                              /* 跳过主题，pos 才是 payload 起点 */
+    if (qos > 0) pos += 2;                  /* 跳过 packet id */
+    if (pos > n) return;
+
+    log_printf("[CLOUD] rx \"%.*s\": %.*s\r\n",
+               tl, (const char *)&pkt[tpos + 2],
+               n - pos, (const char *)&pkt[pos]);
+
+    cloud_handle_cmd((const char *)&pkt[pos], n - pos);
+}
+
+/* ============================ 各阶段动作 ============================== */
+
+static int cloud_probe(void)
+{
+    esp_escape();               /* 若残留透传态，先退出来 */
+    esp_flush();
+
+    if (esp_cmd("AT\r\n", "OK", 800) != 0)
+    {
+        log_printf("[ESP] no response\r\n");
+        return -1;
+    }
+
+    if (esp_cmd("AT+GMR\r\n", "OK", 1500) == 0)
+    {
+        log_printf("[ESP] %s\r\n",
+                   (esp_version()[0] != '\0') ? esp_version() : "AT ok");
+    }
+
+    /* 关键顺序：先关残留 socket，再 CIPMODE=0，最后 CIPMUX=0。
+     * ESP 不随 MCU 复位，可能还留着旧连接；已连接时 CIPMUX 会失败。 */
+    (void)esp_cmd("AT+CIPCLOSE\r\n", "OK", 1000u);
+    esp_clear_link_lost();
+
+    /* 普通模式（非透传）：AT 随时可响应，下行 +IPD 明确分帧 */
+    if (esp_cmd("AT+CIPMODE=0\r\n", "OK", 1000) != 0)
+    {
+        log_printf("[ESP] CIPMODE failed (%s)\r\n", esp_last_line());
+        return -1;
+    }
+    if (esp_cmd("AT+CWMODE=1\r\n", "OK", 1500) != 0)
+    {
+        log_printf("[ESP] CWMODE failed (%s)\r\n", esp_last_line());
+        return -1;
+    }
+    if (esp_cmd("AT+CIPMUX=0\r\n", "OK", 1500) != 0)
+    {
+        log_printf("[ESP] CIPMUX failed (%s)\r\n", esp_last_line());
+        return -1;
+    }
+
+    log_printf("[ESP] AT ok\r\n");
+    return 0;
+}
+
+static int cloud_wifi(void)
+{
+    char cmd[160];
+    int r;
+
+    (void)snprintf(cmd, sizeof(cmd),
+                   "AT+CWJAP=\"%s\",\"%s\"\r\n", WIFI_SSID, WIFI_PASS);
+
+    r = esp_cmd(cmd, "OK", 20000u);
+    if (r != 0)
+    {
+        log_printf("[WIFI] join failed (r=%d, %s)\r\n", r, esp_last_line());
+        return -1;
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(200));
+
+    s_ip[0] = '\0';
+    if (esp_cmd("AT+CIFSR\r\n", "OK", 3000u) == 0 &&
+        esp_sta_ip(s_ip, (uint8_t)sizeof(s_ip)) != 0)
+    {
+        log_printf("[WIFI] connected, ip=%s\r\n", s_ip);
+    }
+    else
+    {
+        log_printf("[WIFI] connected (ip unknown)\r\n");
+    }
+    return 0;
+}
+
+static int cloud_tcp(void)
+{
+    char cmd[96];
+    int r;
+
+    (void)esp_cmd("AT+CIPCLOSE\r\n", "OK", 1000u);   /* 清理残留 socket */
+    esp_clear_link_lost();   /* 主动关闭返回的 "CLOSED" 不是掉线 */
+
+    (void)snprintf(cmd, sizeof(cmd),
+                   "AT+CIPSTART=\"TCP\",\"%s\",%d\r\n",
+                   MQTT_BROKER_HOST, (int)MQTT_BROKER_PORT);
+
+    r = esp_cmd(cmd, "OK", 15000u);
+    if (r != 0)
+    {
+        log_printf("[TCP] connect failed (r=%d, %s)\r\n", r, esp_last_line());
+        return -1;
+    }
+
+    log_printf("[TCP] connected %s:%d\r\n", MQTT_BROKER_HOST, (int)MQTT_BROKER_PORT);
+    return 0;
+}
+
+static int cloud_mqtt_connect(void)
+{
+    int n;
+    int r;
+
+    esp_clear_link_lost();   /* CIPSTART 已成功，清掉连接阶段残留事件 */
+
+    n = mqtt_build_connect(s_pkt, (int)sizeof(s_pkt));
+    if (n <= 0) return -1;
+
+    if (esp_tcp_send(s_pkt, (uint16_t)n) != 0)
+    {
+        log_printf("[MQTT] CONNECT tx failed\r\n");
+        return -1;
+    }
+
+    r = mqtt_read_packet(s_pkt, (int)sizeof(s_pkt), 5000u);
+    if (r < 4 || s_pkt[0] != 0x20)
+    {
+        log_printf("[MQTT] no CONNACK (r=%d)\r\n", r);
+        return -1;
+    }
+    if (s_pkt[3] != 0x00)
+    {
+        log_printf("[MQTT] CONNACK refused rc=%d\r\n", (int)s_pkt[3]);
+        return -1;
+    }
+
+    log_printf("[MQTT] connack ok\r\n");
+    return 0;
+}
+
+static int cloud_subscribe(void)
+{
+    int n;
+    int r;
+
+    n = mqtt_build_subscribe(s_pkt, (int)sizeof(s_pkt), CLOUD_TOPIC_SET);
+    if (n <= 0) return -1;
+
+    if (esp_tcp_send(s_pkt, (uint16_t)n) != 0)
+    {
+        log_printf("[MQTT] SUBSCRIBE tx failed\r\n");
+        return -1;
+    }
+
+    /* 等 SUBACK；期间若先来 PUBLISH 也照样处理 */
+    for (;;)
+    {
+        r = mqtt_read_packet(s_pkt, (int)sizeof(s_pkt), 3000u);
+        if (r < 2)
+        {
+            log_printf("[MQTT] no SUBACK (r=%d)\r\n", r);
+            return -1;
+        }
+        if ((s_pkt[0] & 0xF0u) == 0x90u)
+        {
+            log_printf("[MQTT] subscribed \"%s\"\r\n", CLOUD_TOPIC_SET);
+            return 0;
+        }
+        if ((s_pkt[0] & 0xF0u) == 0x30u)
+        {
+            handle_publish(s_pkt, r);
+        }
+    }
+}
+
+/* 离线期间按上报周期缓存最新采样（online 时不走这里） */
+static void cloud_cache_sample_due(void)
+{
+    uint32_t now = now_ms();
+    sensor_msg_t msg;
+    int jl;
+    int r;
+
+    if ((now - s_last_cache_ms) < s_pub_ms) return;
+    if (!app_sensor_fetch_latest(&msg, &s_last_pub_seq, NULL)) return;
+
+    jl = app_pack_sensor_json(&msg, s_json, sizeof(s_json));
+    if (jl <= 0) return;
+
+    r = offline_cache_push(s_json, jl);
+    s_last_cache_ms = now;   /* 失败也按周期重试，避免硬件错误时刷屏 */
+    if (r == 0)
+    {
+        log_printf("[CACHE] save pending=%lu\r\n",
+                   (unsigned long)offline_cache_count());
+    }
+    else if (r == -2)
+    {
+        if ((offline_cache_dropped() % 10u) == 1u)
+        {
+            log_printf("[CACHE] full, dropped=%lu\r\n",
+                       (unsigned long)offline_cache_dropped());
+        }
+    }
+    else
+    {
+        log_printf("[CACHE] save err=%d\r\n", r);
+    }
+}
+
+/* 在线态一次 tick：优先补传缓存，无缓存再发新采样；周期心跳、顺带收下行 */
+static int cloud_online(void)
+{
+    uint32_t now = now_ms();
+    sensor_msg_t msg;
+    int n;
+    int guard;
+
+    /* OTA 优先级最高：关闭 MQTT、下载、写元数据、复位。
+     * 成功不返回；失败返回 -1，交给 BACKOFF 重连云端。 */
+    if (app_ota_pending())
+    {
+        log_printf("[OTA] begin\r\n");
+        if (app_ota_run() != 0)
+        {
+            return -1;
+        }
+    }
+
+    esp_process();                 /* 先把已到达的 AT/下行字节处理掉 */
+
+    if (esp_take_link_lost())
+    {
+        log_printf("[CLOUD] link lost (CLOSED)\r\n");
+        return -1;
+    }
+
+    /* 上行：优先补传缓存；无缓存时才发最新采样（发布/订阅快照，不抢消息） */
+    if ((now - s_last_pub_ms) >= s_pub_ms)
+    {
+        int clen = 0;
+        uint32_t cseq = 0;
+        int has_cached = offline_cache_peek(s_json, (int)sizeof(s_json), &clen, &cseq);
+
+        if (has_cached > 0)
+        {
+            n = mqtt_build_publish(s_pkt, (int)sizeof(s_pkt),
+                                   CLOUD_TOPIC_POST, s_json, clen);
+            if (n <= 0 || esp_tcp_send(s_pkt, (uint16_t)n) != 0)
+            {
+                log_printf("[CACHE] replay tx failed, pending=%lu\r\n",
+                           (unsigned long)offline_cache_count());
+                return -1;   /* 不 pop，重连后再补 */
+            }
+            (void)offline_cache_pop();
+            s_last_pub_ms = now;
+            log_printf("[CACHE] replay seq=%lu left=%lu\r\n",
+                       (unsigned long)cseq, (unsigned long)offline_cache_count());
+        }
+        else if (app_sensor_fetch_latest(&msg, &s_last_pub_seq, NULL))
+        {
+            int jl = app_pack_sensor_json(&msg, s_json, sizeof(s_json));
+            if (jl > 0)
+            {
+                n = mqtt_build_publish(s_pkt, (int)sizeof(s_pkt),
+                                       CLOUD_TOPIC_POST, s_json, jl);
+                if (n > 0)
+                {
+                    if (esp_tcp_send(s_pkt, (uint16_t)n) != 0)
+                    {
+                        int cr = offline_cache_push(s_json, jl);
+                        log_printf("[MQTT] publish failed, cache=%d pending=%lu\r\n",
+                                   cr, (unsigned long)offline_cache_count());
+                        return -1;
+                    }
+                    s_last_pub_ms = now;
+                    s_pub_cnt++;
+                    if ((s_pub_cnt % 10u) == 1u)
+                    {
+                        log_printf("[MQTT] pub #%lu: %s\r\n",
+                                   (unsigned long)s_pub_cnt, s_json);
+                    }
+                }
+            }
+        }
+    }
+
+    /* 心跳：keepalive 30s，20s 发一次 PINGREQ */
+    if ((now - s_last_ping) >= CLOUD_PING_MS)
+    {
+        uint8_t ping[2] = { 0xC0, 0x00 };
+        if (esp_tcp_send(ping, 2) != 0)
+        {
+            log_printf("[MQTT] ping tx failed\r\n");
+            return -1;
+        }
+        s_last_ping = now;
+        s_pong = 0;
+    }
+
+    /* 下行：只处理已经到齐的包，避免空等 */
+    guard = 0;
+    while (guard++ < 4 && esp_mqtt_available())
+    {
+        n = mqtt_read_packet(s_pkt, (int)sizeof(s_pkt), 300u);
+        if (n < 2)
+        {
+            /* 已经开始读却收不全：链路异常，按断开处理 */
+            return -1;
+        }
+        if ((s_pkt[0] & 0xF0u) == 0xD0u)
+        {
+            s_pong = 1;
+        }
+        else if ((s_pkt[0] & 0xF0u) == 0x30u)
+        {
+            handle_publish(s_pkt, n);
+        }
+        /* SUBACK/PUBACK 等：读完即丢 */
+    }
+
+    /* 发了心跳 15s 还没 PINGRESP：判断链 */
+    if (s_pong == 0 && (now - s_last_ping) > 15000u)
+    {
+        log_printf("[MQTT] ping timeout\r\n");
+        return -1;
+    }
+
+    return 0;
+}
+
+/* ============================ 任务主循环 ============================== */
+
+static void cloud_backoff(void)
+{
+    s_next_tick = now_ms() + CLOUD_RECONNECT_MS;
+    s_state = ST_BACKOFF;
+}
+
+app_cloud_state_t app_cloud_get_state(void)
+{
+    switch (s_state)
+    {
+        case ST_PROBE:
+        case ST_WIFI:    return APP_CLOUD_WIFI;
+        case ST_TCP:
+        case ST_MQTT:    return APP_CLOUD_TCP;
+        case ST_SUB:     return APP_CLOUD_MQTT;
+        case ST_ONLINE:  return APP_CLOUD_ONLINE;
+        case ST_BACKOFF: return APP_CLOUD_RETRY;
+        default:         return APP_CLOUD_BOOT;
+    }
+}
+
+const char *app_cloud_ip(void)
+{
+    return s_ip;
+}
+
+const char *app_cloud_host(void)
+{
+    return MQTT_BROKER_HOST;
+}
+
+const char *app_cloud_topic(void)
+{
+    return CLOUD_TOPIC_SET;
+}
+
+void vCloudTask(void *pvParameters)
+{
+    (void)pvParameters;
+
+    esp_init();
+    app_pack_init();           /* 幂等：确保 cJSON 钩子已挂 FreeRTOS 堆 */
+    offline_cache_init();      /* 扫描 W25Q，重建断网缓存读写指针 */
+    log_printf("[CACHE] init pending=%lu\r\n", (unsigned long)offline_cache_count());
+    log_printf("[CLOUD] ESP8266 task start (USART6 115200)\r\n");
+
+    for (;;)
+    {
+        /* 非在线状态也持续缓存最新采样，恢复后按 FIFO 补传 */
+        if (s_state != ST_ONLINE)
+        {
+            cloud_cache_sample_due();
+        }
+
+        switch (s_state)
+        {
+            case ST_PROBE:
+                if (cloud_probe() == 0)
+                {
+                    s_state = ST_WIFI;
+                }
+                else
+                {
+                    s_fail_cnt++;
+                    log_printf("[CLOUD] probe fail (#%lu), retry %us\r\n",
+                               (unsigned long)s_fail_cnt,
+                               (unsigned)(CLOUD_RECONNECT_MS / 1000u));
+                    cloud_backoff();
+                }
+                break;
+
+            case ST_WIFI:
+                if (cloud_wifi() == 0) s_state = ST_TCP;
+                else { s_fail_cnt++; cloud_backoff(); }
+                break;
+
+            case ST_TCP:
+                if (cloud_tcp() == 0) s_state = ST_MQTT;
+                else { s_fail_cnt++; cloud_backoff(); }
+                break;
+
+            case ST_MQTT:
+                if (cloud_mqtt_connect() == 0) s_state = ST_SUB;
+                else { s_fail_cnt++; (void)esp_cmd("AT+CIPCLOSE\r\n", "OK", 1000u); cloud_backoff(); }
+                break;
+
+            case ST_SUB:
+                if (cloud_subscribe() == 0)
+                {
+                    esp_clear_link_lost();   /* SUBACK 已确认链路，清掉残留事件 */
+                    s_state = ST_ONLINE;
+                    s_fail_cnt = 0;
+                    s_last_ping = now_ms();
+                    s_last_pub_ms = now_ms() - s_pub_ms;   /* 上线后立即发第一条 */
+                    s_pong = 1;
+                    log_printf("[CLOUD] online\r\n");
+                }
+                else
+                {
+                    s_fail_cnt++;
+                    (void)esp_cmd("AT+CIPCLOSE\r\n", "OK", 1000u);
+                    cloud_backoff();
+                }
+                break;
+
+            case ST_ONLINE:
+                if (cloud_online() != 0)
+                {
+                    s_fail_cnt++;
+                    (void)esp_cmd("AT+CIPCLOSE\r\n", "OK", 1000u);
+                    cloud_backoff();
+                }
+                break;
+
+            case ST_BACKOFF:
+                if ((int32_t)(now_ms() - s_next_tick) >= 0)
+                {
+                    if (s_fail_cnt >= 3u)
+                    {
+                        log_printf("[CLOUD] reset module (AT+RST)\r\n");
+                        (void)esp_cmd("AT+RST\r\n", "ready", 5000u);
+                        s_fail_cnt = 0;
+                    }
+                    s_state = ST_PROBE;
+                }
+                break;
+
+            default:
+                s_state = ST_PROBE;
+                break;
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
