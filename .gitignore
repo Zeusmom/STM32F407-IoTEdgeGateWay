@@ -15,5 +15,16 @@ Bootloader/build_out/
 *.tmp
 *.bak
 
-# 本机私有配置（WiFi/broker 地址）
-App/app_secrets.h
+# 本机私有配置（WiFi 密码 / MQTT 私钥）
+App/Config/app_secrets.h
+
+# 本地过程记录与调试配置，不进入公开发布
+agents.md
+*.launch
+STM32F407ZGTX_RAM.ld
+.screenshots/
+*.log
+*DEBUG*.txt
+
+# 独立公开发布快照（不含本地 Git 历史）
+.public-release/

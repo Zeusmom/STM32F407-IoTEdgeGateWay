@@ -10,7 +10,18 @@ $common = @("-mcpu=cortex-m4","-mthumb","-mfpu=fpv4-sp-d16","-mfloat-abi=hard",
   "-DUSE_HAL_DRIVER","-DSTM32F407xx","-DLV_CONF_INCLUDE_SIMPLE",
   "-I$proj\Core\Inc",
   "-I$proj\BSP",
+  "-I$proj\BSP\System",
+  "-I$proj\BSP\Sensors",
+  "-I$proj\BSP\Connectivity",
+  "-I$proj\BSP\Display",
+  "-I$proj\BSP\Storage",
   "-I$proj\App",
+  "-I$proj\App\Core",
+  "-I$proj\App\Config",
+  "-I$proj\App\Cloud",
+  "-I$proj\App\Storage",
+  "-I$proj\App\Ota",
+  "-I$proj\App\Gui",
   "-I$proj\Drivers\STM32F4xx_HAL_Driver\Inc",
   "-I$proj\Drivers\STM32F4xx_HAL_Driver\Inc\Legacy",
   "-I$proj\Drivers\CMSIS\Device\ST\STM32F4xx\Include",
@@ -21,8 +32,8 @@ $common = @("-mcpu=cortex-m4","-mthumb","-mfpu=fpv4-sp-d16","-mfloat-abi=hard",
   "-Og","-Wall","-fdata-sections","-ffunction-sections","-g3")
 
 $sources = @()
-$sources += Get-ChildItem "$proj\BSP" -Filter "*.c" | Select-Object -ExpandProperty FullName
-$sources += Get-ChildItem "$proj\App" -Filter "*.c" | Select-Object -ExpandProperty FullName
+$sources += Get-ChildItem "$proj\BSP" -Recurse -Filter "*.c" | Select-Object -ExpandProperty FullName
+$sources += Get-ChildItem "$proj\App" -Recurse -Filter "*.c" | Select-Object -ExpandProperty FullName
 $sources += Get-ChildItem "$proj\Core\Src" -Filter "*.c" | Select-Object -ExpandProperty FullName
 $sources += Get-ChildItem "$proj\Drivers" -Recurse -Filter "*.c" | Select-Object -ExpandProperty FullName
 $sources += Get-ChildItem "$proj\FreeRTOS\Src" -Filter "*.c" | Select-Object -ExpandProperty FullName

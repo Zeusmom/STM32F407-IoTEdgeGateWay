@@ -3,7 +3,7 @@
   * @file    app_secrets.example.h
   * @brief   本机私有配置模板
   *
-  *  用法：复制为 App/app_secrets.h 后填入实际值。
+  *  用法：复制为 App/Config/app_secrets.h 后填入实际值。
   *  app_secrets.h 已在 .gitignore 中，不会提交到仓库。
   ******************************************************************************
   */

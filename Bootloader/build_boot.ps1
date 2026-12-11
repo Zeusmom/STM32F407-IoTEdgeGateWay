@@ -16,7 +16,7 @@ $common = @("-mcpu=cortex-m4", "-mthumb", "-mfpu=fpv4-sp-d16", "-mfloat-abi=hard
     "-I$proj\Core\Inc",
     "-I$proj\Drivers\CMSIS\Device\ST\STM32F4xx\Include",
     "-I$proj\Drivers\CMSIS\Include",
-    "-I$proj\App",
+    "-I$proj\App\Ota",
     "-I$proj\Bootloader",
     "-Og", "-Wall", "-fdata-sections", "-ffunction-sections", "-g3")
 
@@ -25,7 +25,7 @@ $srcs = @(
     "$proj\Bootloader\boot_w25q.c",
     "$proj\Bootloader\boot_flash.c",
     "$proj\Bootloader\boot_ota.c",
-    "$proj\App\ota_crc32.c"
+    "$proj\App\Ota\ota_crc32.c"
 )
 $objs = @()
 foreach ($src in $srcs)

@@ -17,7 +17,7 @@
 #define APP_NET_ETH   0
 #endif
 
-/* WiFi / broker 私有配置（不入库，见 App/app_secrets.h） */
+/* WiFi / broker 私有配置（不入库，见 App/Config/app_secrets.h） */
 #include "app_secrets.h"
 
 /* ============================ MQTT 业务参数 ============================== */

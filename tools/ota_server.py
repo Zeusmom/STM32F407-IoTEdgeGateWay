@@ -9,7 +9,7 @@ OTA 固件服务器：等待 ESP8266 连接，然后发送应用 bin。
   size=... crc=0x...
   {"cmd":"ota","host":"192.168.1.10","port":9000,"size":...,"crc":"0x..."}
 
-把最后一行 JSON 贴到巴法云 DEMOTEST 的发送框即可。
+把最后一行 JSON 贴到巴法云对应主题的发送框即可。
 """
 
 import argparse
