@@ -36,6 +36,9 @@
 | **Step17-IWDG** | **独立看门狗（寄存器实现）** | ✅ 板验通过（稳定运行不复位）：PR=4/RLR=4000≈8s，`wdg` 任务 1s 喂狗；未做“强制挂死→复位”反向验证 |
 | **Step17-OTA(阶段1)** | **Bootloader 分区与跳转** | ✅ 板验通过：Bootloader@0x08000000/64KB，Application@0x08010000/960KB；非法向量停在 Bootloader，合法向量跳转应用 |
 | **Step17-OTA(阶段2)** | **OTA 下载 + W25Q 暂存 + Bootloader 搬运** | ✅ 正常路径板验通过：巴法云下发 ota 命令，TCP 9000 下载 341012B/CRC 0x9DEA14F1；Bootloader 校验、擦 S4~S11、搬运、回读、DONE 后跳转，应用重新在线；失败场景 F1 待重测、F2 通过、F3~F5 等待 |
+| **Web-Dashboard** | **本地网页仪表盘（后续可部署云服务器）** | 📋 需求已记录、暂缓实施；采用本地 MQTT 桥接服务 + WebSocket + 浏览器，先验证巴法云多客户端是否互踢 |
+| **Step19-US** | **超声波独立定时器方案（TIM2_CH3）** | ✅ 代码完成并板验正常：循迹已移除；TRIG=PB11、ECHO=PB10/TIM2_CH3，加入超时恢复并解耦 DHT11 有效性 |
+| **Step20-ThirdParty** | **第三方库迁出 CubeMX 管理目录** | ✅ LVGL/cJSON 已迁至 ThirdParty，IDE/GCC 路径同步，BUILD OK，体积不变 |
 
 架构现状：
 - `BSP/`：bsp_gpio、bsp_uart、bsp_dht11、bsp_spi1_w25q、bsp_i2c_at24c02、bsp_lcd、bsp_touch、bsp_sram
@@ -309,6 +312,52 @@
   - 备注：OTA 过程中 `[DHT11] no response`、`temp/humi=null` 与 OTA 无关，传感器接线/时序问题后续单独排查。
   - OTA 失败场景：F1（坏 CRC）**未有效验证**——服务器未连通，日志只到 `[OTA] tcp connect failed`，没有进入下载/CRC 校验；F2（服务器未开）通过，`tcp connect failed` 后自动重连；F3 下载中断电、F4 搬运中断电、F5 重复 OTA **等待测试**。
 - **下一步**：Step18 整体验收（长稳 + OTA 失败场景：坏 CRC、下载中断电、搬运中断电）；TF 卡到货后可加 FatFS 导出/长期日志（非必需）。
+
+### 2026-12-11（Web-Dashboard 需求记录，暂缓实施）
+
+> 方案变更：同日后决定移除循迹模块，本节中循迹实时/历史曲线、`trackclr` 控制及“LCD 与网页循迹一致”验收条目同步取消；第一期网页范围调整为温湿度、超声波和 LED/蜂鸣器/上报周期控制，详见下一节。
+
+- **目标**：增加本地网页仪表盘，接收并展示单片机经 ESP8266/巴法云上行的数据，同时提供现有设备控制命令；先在电脑本地运行，后续可迁移云服务器，当前不要求公网部署。
+- **推荐架构**：`单片机 → ESP8266 → 巴法云 MQTT ↔ 本地 Python 桥接服务 ↔ WebSocket/HTTP ↔ 浏览器`。浏览器不直接连接 `mqtt.bemfa.com:9501`，巴法云私钥只保存在后端，不进入前端源码或 Git。
+- **技术选型建议**：Python + FastAPI + paho-mqtt + SQLite + WebSocket；前端原生 HTML/CSS/JavaScript + ECharts；本地默认绑定 `127.0.0.1`，以后云部署再增加 HTTPS/WSS 和登录认证。
+- **第一期实时展示**：温度/湿度、超声波距离（cm）、循迹累计黑条数及增量、最后数据时间/数据年龄、桥接连接状态、推测设备在线状态。后端连接巴法云不等于设备在线，设备状态以最后一包数据时间推测。
+- **第一期历史功能**：SQLite 保存上行记录和原始 JSON；温度/湿度/距离曲线，循迹累计值和增量曲线；1h/6h/24h/7d 时间范围；CSV 导出；断网补传数据需要识别和去重。当前没有可靠采样时间戳，曲线先使用服务端接收时间，并标注补传数据。
+- **第一期控制功能**：LED、蜂鸣器、上报周期 10~300s、清空循迹累计值；清空操作需二次确认并记录操作日志。设备目前没有命令 ACK，网页只能显示“已发送至 MQTT，等待状态变化确认”，不能伪造执行成功。
+- **诊断区域**：最近原始 JSON、解析异常、命令发送记录、MQTT/WebSocket 重连记录，便于排查重复补传、字段格式和清空计数问题。
+- **数据兼容**：第一期兼容当前 `temp/humi/dist/track` 字符串格式（含 `dist="45 cm"` 和 `null`），后端统一转换为数值类型供前端使用；后续固件可演进为 `temp_c/humi_pct/dist_cm/track_total` 数值字段，但需保持兼容解析。
+- **暂不实施**：网页上传固件并触发 OTA、网页实时 OTA 进度、网页内存诊断结果、多用户/多设备管理。OTA 进度目前仅供 LCD，`mem` 结果目前仅输出串口，网页展示均需固件新增上报和 ACK 协议。
+- **实施前置验证**：巴法云以私钥作为 clientId，本地桥接与单片机同时连接可能互踢。先验证后端订阅 `DEMOTEST/up` 时设备是否持续在线，再验证后端下发命令的主题方向；设备订阅基础主题 `DEMOTEST`，控制台 `/set` 路径不能直接等同于桥接发布路径。若互踢，再评估巴法云官方 WebSocket/API、独立凭据或本地 MQTT Broker 桥接，不在未验证前硬上。
+- **第一期验收**：网页持续刷新传感器数据；刷新页面不丢历史；现有命令可下发；清空循迹后 LCD 与网页累计值一致；后端断线重连不要求重启单片机；私钥不出现在浏览器和 Git 中。
+
+### 2026-12-11（Step19-US：移除循迹，超声波改独立 TIM2）
+
+- **硬件决策**：循迹模块移除，NTC 测温继续暂缓，只保留 DHT11 与 HC-SR04；母对母杜邦线可用，不再占用 OV2640 母座。超声波新接线定为 `TRIG=PB11(P7-5)`、`ECHO=PB10(P7-7)/TIM2_CH3`，旧 `PE5/PA4/PA6` 配置删除。
+- **根因澄清**：此前距离翻倍是 DWT 计数频率写死 84、实际 HCLK=168MHz；EEPROM 覆盖是地址冲突，循迹不计数是 EXTI 配置与驱动模型不一致，并非三者都由 DHT11 共用时钟导致。TIM2 硬件输入捕获后，测距不再依赖 DWT 计数频率。
+- **P0/P1 问题处置**：
+  1. AT24C02 `0x00` 同时被开机自检和循迹记录使用——随循迹功能删除而消失，不再单独修。
+  2. 循迹保存/清空在关中断状态执行软件 I2C 与 `vTaskDelay`——随循迹功能删除而消失。
+  3. PA6 仅上升沿与双边沿锁定驱动不匹配——随循迹功能删除而消失。
+  4. 超声波一次无回波后 `s_busy` 可能永久不复位、`US_TIMEOUT_US` 未使用——**已修复**：TIM2 版本按 24.2ms 超时丢弃残局，下一周期可重新触发，无效测距单独标记。
+  5. DHT11 的 `msg.valid` 同时阻止其他传感器上屏/上云/缓存——**已修复**：新增 `distance_valid`，GUI/cloud/offline 不再用 DHT11 有效性拦截超声波。
+  6. `mem` 从 cloud 任务调用 `lv_mem_monitor` 破坏 LVGL 单任务边界——**仍待修**，LVGL 诊断应转交 GUI 任务。
+  7. KEY3 长按清空循迹同时触发蜂鸣器——随循迹清空功能删除而消失，KEY3 恢复仅控制蜂鸣器。
+  8. DWT 频率已统一使用 `SystemCoreClock / 1000000`，不再硬编码 84/168；DWT 只负责 10us TRIG 脉冲，回波宽度完全由 TIM2 CCR3 计算。
+- **CubeMX 目标配置**：TIM2 内部时钟、PSC=83（TIM2_CLK=84MHz→1MHz）、ARR=0xFFFFFFFF、CH3 直接输入捕获、双边沿、Filter=0xF、不开 DMA，TIM2 全局中断优先级 6；PB11 推挽输出默认低，PB10 为 TIM2_CH3；关闭不再使用的 EXTI4/EXTI9_5 中断。
+- **生成后检查**：确认 `Middlewares/LVGL` 与 `Middlewares/cJSON` 未被 CubeMX 删除，`.cproject` 两个 sourcePath 保留，USER CODE 区内容完整；本次仍被删除，已从 Git 恢复。
+- **CubeMX 防删除策略**：Code Generator 关闭 `Delete previously generated files when not re-generated`，生成前保持干净 Git 基线、生成后检查差异；手工第三方库迁移已在 Step20 完成。
+- **已完成代码清理**：删除 `bsp_track.*`、track 快照字段、JSON `track`、`trackclr`、KEY3 长按和 LCD 循迹卡片；LCD 第 4 页改为单页 ULTRASONIC，超时显示 `---`；`bsp_ultrasonic` 已改为 PB11/PB10/TIM2_CH3，网页需求中的循迹条目已取消。JSON 在测距无效时上报 `dist="null"`。
+- **编译结果**：`BUILD OK`，`text 281052 / data 66200 / bss 51664`，0 警告；Middlewares/LVGL 与 cJSON 已从 Git 恢复并板验通过，随后于 Step20 迁至 ThirdParty。
+- **板验清单**：30/60/100cm 距离与尺量对比；遮挡/移开目标使模块无回波后应显示 `dist="null"`、LCD `---`，恢复目标后下一周期自动恢复；拔掉 DHT11 时超声波仍应上屏、上云和缓存；KEY3 仅切换蜂鸣器；云端 `trackclr` 不再识别。
+- **暂缓事项**：`app_tasks.c`/`app_cloud.c` 结构拆分、构建脚本可移植化、LVGL 诊断跨任务修复和文档全面同步，在传感器正确性修复后另行批准执行。
+
+### 2026-12-11（Step20：LVGL/cJSON 迁移到 ThirdParty）
+
+- **背景**：CubeMX 多次重新生成会删除手工放在 `Middlewares` 下的 LVGL/cJSON；Step19 超声波已板验正常，本次单独迁移第三方库，不混入业务代码修改。
+- **目录迁移**：`Middlewares/LVGL → ThirdParty/LVGL`（386 文件），`Middlewares/cJSON → ThirdParty/cJSON`（2 文件），`Middlewares/lvgl.mk → ThirdParty/LVGL/lvgl.mk`；`Middlewares` 当前为空，可继续留给 CubeMX 自管理组件。
+- **CubeIDE**：`.cproject` 的 Debug/Release include path 均改为 ThirdParty；两个配置均显式保留 `ThirdParty/LVGL`、`ThirdParty/cJSON` sourcePath。目录移动时 IDE 曾自动删除旧 sourcePath，已补回新路径。
+- **GCC**：`.codebuddy/build.ps1` 的 LVGL/cJSON include 与源码收集路径全部改为 ThirdParty；应用 C 源码无需修改，头文件仍按 `lvgl.h`、`cJSON.h` 引用。
+- **验证**：完整 GCC `BUILD OK`，`text 281052 / data 66200 / bss 51664`，与迁移前完全一致，0 警告；旧路径只剩 agents.md 历史记录。
+- **后续 CubeMX 注意**：ThirdParty 不属于 CubeMX 中间件管理目录，可避免源码被清理；但 `.cproject` 仍可能被重写，生成后仍需确认 ThirdParty sourcePath/include path。建议保持生成前 Git 基线，不使用未经检查的整文件覆盖。
 
 ## 资源备忘
 

@@ -10,6 +10,7 @@
 #include "bsp_gpio.h"
 #include "bsp_uart.h"
 #include "bsp_dht11.h"
+#include "bsp_ultrasonic.h"
 #include "bsp_spi1_w25q.h"
 #include "bsp_i2c_at24c02.h"
 #include "bsp_lcd.h"
@@ -217,9 +218,19 @@ static void vSensorTask(void *pvParameters)
         msg.seq     = ++s_sensor_seq;
         msg.tick_ms = (uint32_t)xTaskGetTickCount();
         msg.valid   = (ret == DHT11_OK);
-        msg.temp_int = d.temp_int;  msg.temp_dec = d.temp_dec;
-        msg.humi_int = d.humi_int;  msg.humi_dec = d.humi_dec;
+        if (ret == DHT11_OK)
+        {
+            msg.temp_int = d.temp_int;  msg.temp_dec = d.temp_dec;
+            msg.humi_int = d.humi_int;  msg.humi_dec = d.humi_dec;
+        }
 #endif
+
+        /* 超声波：发 Trig 脉冲后等 Echo 回波完成 */
+        ultrasonic_start();
+
+        vTaskDelay(pdMS_TO_TICKS(80));  /* SR04 最长 400cm ≈ 23ms，80ms 足够 */
+
+        msg.distance_valid = ultrasonic_get_cm(&msg.distance_cm);
 
         /* 发布最新快照：gui/net 各自独立跟踪序号取数（互不抢消息） */
         app_sensor_publish(&msg);
@@ -310,13 +321,13 @@ static void vGuiTask(void *pvParameters)
 
         /* 非阻塞取最新快照（发布/订阅模型，见 app_msg.h）。
          * LVGL 单任务模型：lv_* 调用只在本任务，取数只是数据搬运不碰 lv。 */
-        if (app_sensor_fetch_latest(&msg, &gui_last_seq, NULL) && msg.valid)
+        if (app_sensor_fetch_latest(&msg, &gui_last_seq, NULL))
         {
             last = msg;
         }
         if (last.valid)
         {
-            /* 值变化才刷新（lv_label_set_text 无内部去重，避免无效重绘） */
+            /* 温湿度变化才刷新；DHT11 失效不影响超声波更新 */
             static int last_ti = -1, last_td = -1, last_hi = -1, last_hd = -1;
             if (last.temp_int != last_ti || last.temp_dec != last_td ||
                 last.humi_int != last_hi || last.humi_dec != last_hd)
@@ -325,6 +336,16 @@ static void vGuiTask(void *pvParameters)
                 last_hi = last.humi_int;  last_hd = last.humi_dec;
                 gui_home_update_sensor(last.temp_int, last.temp_dec,
                                        last.humi_int, last.humi_dec);
+            }
+        }
+        {
+            static uint16_t last_dist = 0xFFFFu;
+            static uint8_t last_dist_valid = 0xFFu;
+            if (last.distance_cm != last_dist || last.distance_valid != last_dist_valid)
+            {
+                last_dist = last.distance_cm;
+                last_dist_valid = last.distance_valid;
+                gui_home_update_distance(last.distance_cm, last.distance_valid);
             }
         }
 

@@ -1,7 +1,7 @@
 /**
   ******************************************************************************
   * @file    gui_home.c
-  * @brief   3 页仪表盘：主页 / 云端 / 系统（深色科技风，KEY1/KEY2 翻页）
+  * @brief   4 页仪表盘：主页 / 云端 / 系统 / 超声波（KEY1/KEY2 翻页）
   ******************************************************************************
   */
 #include "gui_home.h"
@@ -13,7 +13,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define PAGE_COUNT       3
+#define PAGE_COUNT       4
 #define COL_BG           0x0B0F14u
 #define COL_CARD         0x151C24u
 #define COL_TEXT         0xE6EDF3u
@@ -44,6 +44,9 @@ static lv_obj_t *s_sys_fw;
 static lv_obj_t *s_sys_up;
 static lv_obj_t *s_sys_cache;
 static lv_obj_t *s_sys_ota;
+
+/* 传感器页 */
+static lv_obj_t *s_sens_dist;
 
 /* OTA 浮层 */
 static lv_obj_t *s_ota_overlay;
@@ -173,6 +176,19 @@ static void page_system_create(void)
     (void)label_new(scr, "KEY1 <   KEY2 >", &lv_font_montserrat_14, COL_MUTED, 178, 210);
 }
 
+/* ------------------------------ 传感器页 ---------------------------------- */
+static void page_sensors_create(void)
+{
+    lv_obj_t *scr = s_pages[3];
+    topbar(scr, "ULTRASONIC", 3);
+
+    lv_obj_t *dc = card_new(scr, 10, 42, 300, 110);
+    (void)label_new(dc, "DISTANCE", &lv_font_montserrat_14, COL_MUTED, 12, 10);
+    s_sens_dist = label_new(dc, "---", &lv_font_montserrat_20, COL_TEXT, 12, 40);
+    (void)label_new(dc, "cm", &lv_font_montserrat_14, COL_MUTED, 104, 48);
+    (void)label_new(scr, "KEY1 <   KEY2 >", &lv_font_montserrat_14, COL_MUTED, 178, 210);
+}
+
 /* ------------------------------ OTA 浮层 ---------------------------------- */
 static void ota_overlay_create(void)
 {
@@ -274,10 +290,12 @@ void gui_home_show(void)
     screen_new(0);
     screen_new(1);
     screen_new(2);
+    screen_new(3);
 
     page_home_create();
     page_cloud_create();
     page_system_create();
+    page_sensors_create();
     ota_overlay_create();
 
     s_page_idx = 0;
@@ -320,6 +338,23 @@ void gui_home_update_sensor(int t_int, int t_dec, int h_int, int h_dec)
     if (s_humi_val != NULL)
     {
         lv_label_set_text_fmt(s_humi_val, "%d.%d", h_int, h_dec);
+    }
+}
+
+void gui_home_update_distance(uint16_t dist_cm, uint8_t valid)
+{
+    char buf[16];
+    if (s_sens_dist != NULL)
+    {
+        if (valid)
+        {
+            (void)snprintf(buf, sizeof(buf), "%u", (unsigned)dist_cm);
+        }
+        else
+        {
+            (void)snprintf(buf, sizeof(buf), "---");
+        }
+        lv_label_set_text(s_sens_dist, buf);
     }
 }
 

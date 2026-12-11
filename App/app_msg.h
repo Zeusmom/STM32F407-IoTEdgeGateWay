@@ -31,6 +31,8 @@ typedef struct
     uint8_t  temp_dec;   /* 温度小数部分，如 5（25.5C） */
     int16_t  humi_int;   /* 湿度整数部分 */
     uint8_t  humi_dec;   /* 湿度小数部分 */
+    uint16_t distance_cm;/* 超声波测距，单位 cm */
+    uint8_t  distance_valid; /* 1=本次测距完成，0=未完成/超时 */
 } sensor_msg_t;
 
 /* ========================= 发布 / 订阅（StepE 定案） ====================== */

@@ -68,6 +68,18 @@ int app_pack_sensor_json(const sensor_msg_t *msg, char *out, uint32_t out_size)
         cJSON_AddStringToObject(params, "humi", "null");
     }
 
+    /* 超声波测距：超时/未完成时上报 null，不伪造 0 cm */
+    char val[16];
+    if (msg->distance_valid)
+    {
+        snprintf(val, sizeof(val), "%u cm", (unsigned)msg->distance_cm);
+        cJSON_AddStringToObject(params, "dist", val);
+    }
+    else
+    {
+        cJSON_AddStringToObject(params, "dist", "null");
+    }
+
     /* 打印成紧凑文本，拷到调用方缓冲后立即释放（不在 FreeRTOS 堆滞留） */
     char *printed = cJSON_PrintUnformatted(root);
     int len = -1;

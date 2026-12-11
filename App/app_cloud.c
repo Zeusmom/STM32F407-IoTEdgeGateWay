@@ -547,7 +547,7 @@ static void cloud_cache_sample_due(void)
     int r;
 
     if ((now - s_last_cache_ms) < s_pub_ms) return;
-    if (!app_sensor_fetch_latest(&msg, &s_last_pub_seq, NULL) || !msg.valid) return;
+    if (!app_sensor_fetch_latest(&msg, &s_last_pub_seq, NULL)) return;
 
     jl = app_pack_sensor_json(&msg, s_json, sizeof(s_json));
     if (jl <= 0) return;
@@ -622,7 +622,7 @@ static int cloud_online(void)
             log_printf("[CACHE] replay seq=%lu left=%lu\r\n",
                        (unsigned long)cseq, (unsigned long)offline_cache_count());
         }
-        else if (app_sensor_fetch_latest(&msg, &s_last_pub_seq, NULL) && msg.valid)
+        else if (app_sensor_fetch_latest(&msg, &s_last_pub_seq, NULL))
         {
             int jl = app_pack_sensor_json(&msg, s_json, sizeof(s_json));
             if (jl > 0)
