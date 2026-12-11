@@ -279,8 +279,26 @@ static void vSensorTask(void *pvParameters)
 }
 
 /* ============================ GUI 任务（Step11） ========================== */
+/* 由任意任务登记，GUI 任务在下一轮统一读取 LVGL 内存状态；重复请求可合并 */
+static volatile uint8_t s_gui_mem_req;
+
+static void gui_process_mem_request(void)
+{
+    lv_mem_monitor_t mon;
+
+    if (s_gui_mem_req == 0u) return;
+    s_gui_mem_req = 0u;
+
+    lv_mem_monitor(&mon);
+    log_printf("[MEM] LVGL total=%lu free=%lu max_used=%lu frag=%u%%\r\n",
+               (unsigned long)mon.total_size,
+               (unsigned long)mon.free_size,
+               (unsigned long)mon.max_used,
+               (unsigned)mon.frag_pct);
+}
+
 /* lv_init + 显示/输入端口初始化 + 主界面，循环调 lv_timer_handler()（5ms）。
- * LVGL 单任务访问模型：lv_* 调用只允许出现在本任务。
+ * LVGL 单任务访问模型：lv_* 调用只允许出现在本任务及其静态辅助函数。
  * 校准参数无效时 lv_port_indev_init 内部自动进五点校准（屏上黄十字）。 */
 static void vGuiTask(void *pvParameters)
 {
@@ -318,6 +336,7 @@ static void vGuiTask(void *pvParameters)
     {
         lv_timer_handler();               /* LVGL 任务处理（刷新/输入/动画） */
         gui_home_process();               /* 翻页请求 + 系统页周期刷新 */
+        gui_process_mem_request();        /* mem 命令的 LVGL 部分只在此任务执行 */
 
         /* 非阻塞取最新快照（发布/订阅模型，见 app_msg.h）。
          * LVGL 单任务模型：lv_* 调用只在本任务，取数只是数据搬运不碰 lv。 */
@@ -439,7 +458,6 @@ void app_tasks_create(void)
 
 void app_tasks_log_mem(void)
 {
-    lv_mem_monitor_t mon;
     UBaseType_t i;
 
     log_printf("[MEM] FreeRTOS heap free=%lu min=%lu\r\n",
@@ -456,10 +474,6 @@ void app_tasks_log_mem(void)
         }
     }
 
-    lv_mem_monitor(&mon);
-    log_printf("[MEM] LVGL total=%lu free=%lu max_used=%lu frag=%u%%\r\n",
-               (unsigned long)mon.total_size,
-               (unsigned long)mon.free_size,
-               (unsigned long)mon.max_used,
-               (unsigned)mon.frag_pct);
+    /* LVGL 堆非线程安全，交由 GUI 任务读取，禁止在此处直接调 lv_mem_monitor */
+    s_gui_mem_req = 1u;
 }

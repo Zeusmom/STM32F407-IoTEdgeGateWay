@@ -39,6 +39,7 @@
 | **Web-Dashboard** | **本地网页仪表盘（后续可部署云服务器）** | 📋 需求已记录、暂缓实施；采用本地 MQTT 桥接服务 + WebSocket + 浏览器，先验证巴法云多客户端是否互踢 |
 | **Step19-US** | **超声波独立定时器方案（TIM2_CH3）** | ✅ 代码完成并板验正常：循迹已移除；TRIG=PB11、ECHO=PB10/TIM2_CH3，加入超时恢复并解耦 DHT11 有效性 |
 | **Step20-ThirdParty** | **第三方库迁出 CubeMX 管理目录** | ✅ LVGL/cJSON 已迁至 ThirdParty，IDE/GCC 路径同步，BUILD OK，体积不变 |
+| **Step21-MemFix** | **mem 命令遵守 LVGL 单任务边界** | ✅ FreeRTOS 信息仍由命令调用者输出，LVGL 堆诊断改由 GUI 任务执行；BUILD OK，待板验 |
 
 架构现状：
 - `BSP/`：bsp_gpio、bsp_uart、bsp_dht11、bsp_spi1_w25q、bsp_i2c_at24c02、bsp_lcd、bsp_touch、bsp_sram
@@ -358,6 +359,14 @@
 - **GCC**：`.codebuddy/build.ps1` 的 LVGL/cJSON include 与源码收集路径全部改为 ThirdParty；应用 C 源码无需修改，头文件仍按 `lvgl.h`、`cJSON.h` 引用。
 - **验证**：完整 GCC `BUILD OK`，`text 281052 / data 66200 / bss 51664`，与迁移前完全一致，0 警告；旧路径只剩 agents.md 历史记录。
 - **后续 CubeMX 注意**：ThirdParty 不属于 CubeMX 中间件管理目录，可避免源码被清理；但 `.cproject` 仍可能被重写，生成后仍需确认 ThirdParty sourcePath/include path。建议保持生成前 Git 基线，不使用未经检查的整文件覆盖。
+
+### 2026-12-11（Step21：mem 命令的 LVGL 跨任务修复）
+
+- **基线提交**：Step19 超声波 + Step20 ThirdParty 迁移已提交为 `418f282 feat: 完善超声波测距并迁移第三方库`。
+- **原问题**：cloud 任务收到 `{"cmd":"mem"}` 后直接执行 `app_tasks_log_mem()`，其中的 `lv_mem_monitor()` 与 GUI 任务并发访问 LVGL 内存分配器，违反 LVGL 单任务访问约定。
+- **修复方式**：命令入口不变；`app_tasks_log_mem()` 只立即输出 FreeRTOS 堆和各任务栈高水位，末尾置 `volatile s_gui_mem_req`；GUI 主循环调用 `gui_process_mem_request()`，在 LVGL 初始化完成后由 GUI 任务执行 `lv_mem_monitor()` 并输出结果。重复请求允许合并，不新增任务、队列或动态内存。
+- **编译结果**：`BUILD OK`，`text 281100 / data 66200 / bss 51664`，较基线仅 text +48B，0 警告。
+- **板验要点**：巴法云发送 `{"cmd":"mem"}`，应先看到 FreeRTOS/任务栈日志，随后看到 `[MEM] LVGL total/free/max_used/frag`；LCD 翻页和超声波刷新应保持正常，无 HardFault/IWDG 复位。
 
 ## 资源备忘
 
