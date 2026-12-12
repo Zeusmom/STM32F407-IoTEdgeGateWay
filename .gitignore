@@ -1,7 +1,7 @@
-# CubeIDE 构建产物
+# CubeIDE / 命令行构建产物
 Debug/
-.codebuddy/build_obj/
-.codebuddy/build_out/
+build/
+.codebuddy/
 
 # OTA Bootloader 构建产物
 Bootloader/build_obj/
