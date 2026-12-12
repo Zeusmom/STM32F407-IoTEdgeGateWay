@@ -50,7 +50,7 @@ static void indev_read(lv_indev_drv_t *drv, lv_indev_data_t *data)
 
 void lv_port_indev_init(void)
 {
-    /* 参数无效/首次使用会在此自动进五点校准（开机按住 KEY0 强制重校准） */
+    /* 参数无效/首次使用会在此自动进四点校准（开机按住 KEY0 强制重校准） */
     if (touch_init() != 0)
     {
         log_printf("[GUI] touch calib failed, raw mode\r\n");

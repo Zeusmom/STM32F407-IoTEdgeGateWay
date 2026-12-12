@@ -3,11 +3,12 @@
   * @file    bsp_touch.c
   * @brief   XPT2046 电阻触摸驱动实现
   *
-  *  时序（软件 SPI，模式 0，DCLK 空闲低）：
-  *    拉低 CS → 8bit 命令（上升沿锁存）→ 1 个 BUSY 周期 → 连续读 12bit（下降沿出数）
+  *  时序（软件 SPI，DCLK 空闲低）：
+  *    拉低 CS → 8bit 命令（上升沿锁存）→ 连续读 16bit（下降沿后采样）
+  *    12bit 转换结果左对齐，raw16 >> 4 得到 ADC 值
   *  命令：0x90 读 X，0xD0 读 Y（12bit 差分模式）
   *
-  *  校准：五点（四角+中心）最小二乘拟合
+  *  校准：四点仿射最小二乘拟合
   *    x_screen = ax*adx + bx*ady + cx
   *    y_screen = ay*adx + by*ady + cy
   *  参数（6 个 float）+ magic + CRC16 存 AT24C02 @0x20
@@ -32,8 +33,6 @@
 #define TP_CS_LOW()      HAL_GPIO_WritePin(T_CS_GPIO_Port, T_CS_Pin, GPIO_PIN_RESET)
 #define TP_CS_HIGH()     HAL_GPIO_WritePin(T_CS_GPIO_Port, T_CS_Pin, GPIO_PIN_SET)
 
-#define TP_PEN_PRESSED() (HAL_GPIO_ReadPin(T_PEN_GPIO_Port, T_PEN_Pin) == GPIO_PIN_RESET)
-
 static void tp_delay(void)
 {
     /* 数百 kHz 软件时钟：HAL 调用开销 + 短空转，对 XPT2046（max 2.5MHz）足够 */
@@ -45,68 +44,76 @@ static void tp_delay(void)
 
 static void tp_write_byte(uint8_t cmd)
 {
-    for (uint8_t i = 0; i < 8; i++)
+    for (int8_t i = 7; i >= 0; i--)
     {
-        TP_MOSI((cmd & 0x80u) != 0u);
-        cmd <<= 1;
-        tp_delay();
-        TP_CLK_HIGH();          /* 上升沿锁存 */
-        tp_delay();
         TP_CLK_LOW();
+        TP_MOSI((cmd & (uint8_t)(1u << i)) != 0u);
+        tp_delay();
+        TP_CLK_HIGH();          /* 上升沿锁存命令位 */
+        tp_delay();
     }
-    TP_MOSI(0);
 }
 
+/* 与裸机板验驱动一致：发送 8bit 命令后完整读 16bit，不额外插入 BUSY 周期。
+ * DOUT 在下降沿更新，主机在下降沿之后采样；12bit 结果左对齐在 raw16 中。 */
 static uint16_t tp_read_data(uint8_t cmd)
 {
-    uint16_t val = 0;
+    uint16_t raw = 0;
 
     TP_CS_LOW();
+    tp_delay();                 /* CS 建立 */
     tp_write_byte(cmd);
 
-    TP_CLK_HIGH();              /* 1 个 BUSY 额外周期 */
-    tp_delay();
-    TP_CLK_LOW();
-    tp_delay();
-
-    for (uint8_t i = 0; i < 12; i++)
+    for (int8_t i = 15; i >= 0; i--)
     {
+        TP_CLK_LOW();
+        tp_delay();
+        raw = (uint16_t)((raw << 1) | (TP_MISO_HIGH() ? 1u : 0u));
         TP_CLK_HIGH();
         tp_delay();
-        TP_CLK_LOW();           /* 下降沿移出下一位 */
-        tp_delay();
-        val = (uint16_t)((val << 1) | (TP_MISO_HIGH() ? 1u : 0u));
     }
+
     TP_CS_HIGH();
-    return val;
+    tp_delay();
+    return raw;
 }
 
 /* ------------------------------ 滤波 ------------------------------------- */
 #define TP_SAMPLE_N     8u
+#define TP_ADC_MIN      80u
+#define TP_ADC_MAX      4000u
+
+/* 不依赖 PENIRQ：无接触时本板典型值为 X=2047、Y=0，Y=0 必须判为释放。 */
+static uint8_t tp_contact_valid(uint16_t x, uint16_t y)
+{
+    return (x > TP_ADC_MIN && x < TP_ADC_MAX &&
+            y > TP_ADC_MIN && y < TP_ADC_MAX) ? 1u : 0u;
+}
 
 uint8_t touch_is_pressed(void)
 {
-    return TP_PEN_PRESSED() ? TOUCH_PRESSED : TOUCH_RELEASED;
+    int16_t x, y;
+    return (touch_read_fast(&x, &y) == 0) ? TOUCH_PRESSED : TOUCH_RELEASED;
 }
 
-/* XPT2046 差分读：两次读之间需要短暂间隔，返回滤波 ADC 值 */
+/* raw16 的 bit15~4 为左对齐的 12bit 转换结果。 */
 static uint16_t tp_read_channel(uint8_t cmd)
 {
-    return tp_read_data(cmd) >> 0;   /* 12bit 右对齐 */
+    return (uint16_t)(tp_read_data(cmd) >> 4);
 }
 
 uint8_t touch_read_fast(int16_t *adx, int16_t *ady)
 {
-    if (!TP_PEN_PRESSED())
+    uint16_t x = tp_read_channel(0x90u);
+    uint16_t y = tp_read_channel(0xD0u);
+
+    /* 裸机 T2 已验证 dummy=0 可读，不再丢弃转换或读取上一帧。 */
+    if (!tp_contact_valid(x, y))
     {
         return 1;
     }
-    /* XPT2046 是"发命令→读到上一次转换结果"的滞后型器件：单次读必须先丢一次
-     * （dummy read），否则拿到的是上一通道/上一次按压的脏数据 */
-    (void)tp_read_channel(0x90u);            /* dummy：启动 X 转换 */
-    *adx = (int16_t)tp_read_channel(0x90u);  /* 读上一次的 X 转换结果 */
-    (void)tp_read_channel(0xD0u);            /* dummy：启动 Y 转换 */
-    *ady = (int16_t)tp_read_channel(0xD0u);
+    *adx = (int16_t)x;
+    *ady = (int16_t)y;
     return 0;
 }
 
@@ -115,23 +122,24 @@ uint8_t touch_read_raw(int16_t *adx, int16_t *ady)
     uint16_t kept = 0;
     uint32_t sumx = 0, sumy = 0;
     uint16_t minx = 0xFFFF, maxx = 0, miny = 0xFFFF, maxy = 0;
+    uint16_t x = tp_read_channel(0x90u);
+    uint16_t y = tp_read_channel(0xD0u);
 
-    if (!TP_PEN_PRESSED())
+    /* 先用一对 ADC 值判断接触，轻按时 PENIRQ 仍为高也不能在这里丢点。 */
+    if (!tp_contact_valid(x, y))
     {
         return 1;
     }
 
-    /* 多采几个候选：抬手/浮空读数（接近 0 或满量程）丢弃重采 */
+    /* 多采几个候选：抬手/浮空读数丢弃重采；连续有效采样同时起到按下消抖作用。 */
     for (uint16_t n = 0; n < (TP_SAMPLE_N + 4u) && kept < TP_SAMPLE_N; n++)
     {
-        uint16_t x = tp_read_channel(0x90u);   /* X */
-        uint16_t y = tp_read_channel(0xD0u);   /* Y */
+        x = tp_read_channel(0x90u);
+        y = tp_read_channel(0xD0u);
 
-        /* 注意：循环内不查 PEN——XPT2046 的 PENIRQ 在转换期间会暂时释放，
-         * 中途查询会把正常按压误判为抬手（曾致 press/release 频繁交替） */
-        if (x < 150u || x > 3950u || y < 150u || y > 3950u)
+        if (!tp_contact_valid(x, y))
         {
-            continue;   /* 浮空垃圾：不计入 */
+            continue;
         }
         if (x < minx) { minx = x; }
         if (x > maxx) { maxx = x; }
@@ -140,7 +148,7 @@ uint8_t touch_read_raw(int16_t *adx, int16_t *ady)
         sumx += x;
         sumy += y;
         kept++;
-        vTaskDelay(1);                    /* 让出调度，采样间隔 ~1ms */
+        vTaskDelay(1);
     }
 
     /* 有效样本不足 / 抖动过大（滚动、斜划、半途抬手）整批丢弃 */
@@ -157,7 +165,7 @@ uint8_t touch_read_raw(int16_t *adx, int16_t *ady)
 
 /* --------------------------- 校准参数存取 -------------------------------- */
 #define CAL_EE_ADDR     0x20u      /* AT24C02: 0x00~0x07 为自检区，避开 */
-#define CAL_MAGIC_BASE  0xCA1BF00Fu   /* v3：采样/拟合质量防线加入，作废含离群点的坏数据 */
+#define CAL_MAGIC_BASE  0xCA1BF010u   /* v4：16bit 读帧修正，作废旧时序生成的校准参数 */
 /* magic 混入显示方向：MADCTL 改动后旧参数自动失效，开机自动重校准，
  * 无需按键触发 */
 #define CAL_MAGIC       (CAL_MAGIC_BASE ^ (uint32_t)LCD_MADCTL_LANDSCAPE)
@@ -320,16 +328,25 @@ static void cal_clear_cross(int16_t cx, int16_t cy)
 
 static uint8_t cal_wait_release(void)
 {
-    for (uint16_t t = 0; t < 1000u && TP_PEN_PRESSED(); t++)   /* ≤3s 等释放 */
+    uint8_t released = 0;
+
+    /* PENIRQ 轻按时可能一直为高，释放检测同样只使用 ADC 有效范围。 */
+    for (uint16_t t = 0; t < 1000u; t++)                     /* ≤3s 等释放 */
     {
+        int16_t x, y;
+        if (touch_read_fast(&x, &y) != 0)
+        {
+            released = 1;
+            break;
+        }
         vTaskDelay(pdMS_TO_TICKS(3));
     }
-    return TP_PEN_PRESSED() ? 1u : 0u;
+    return released ? 0u : 1u;
 }
 
 /* 校准点几何一致性检查：线性映射下 ADC 空间的相对关系必须与屏幕空间一致
  * （屏 y 大 → adc y 小，反向）。违反说明该点是垃圾样本，要求重按。
- * 布局：0 左上 1 右上 2 左下 3 右下 4 中心 */
+ * 布局：0 左上 1 右上 2 右下 3 左下 */
 static uint8_t cal_point_sane(uint8_t idx, const int16_t *ax, const int16_t *ay)
 {
     switch (idx)
@@ -347,8 +364,7 @@ static uint8_t cal_point_sane(uint8_t idx, const int16_t *ax, const int16_t *ay)
 
 uint8_t touch_calibrate(void)
 {
-    /* 四角校准：仿射映射 6 参数，4 点过定最小二乘即可；
-     * 不用中心点——本板触摸屏中心区域物理读数异常（稳定偏离线性，硬件疑点） */
+    /* 四点仿射校准：25 点裸机复测已确认全屏线性，中心点不再作为异常点排除。 */
     static const int16_t sx[4] = {20, 300, 300, 20};
     static const int16_t sy[4] = {20, 20, 220, 220};
     static const char *const name[4] =
@@ -447,7 +463,7 @@ uint8_t touch_init(void)
 
     if (cal_load() != 0u)
     {
-        log_printf("[TOUCH] no valid calib data, start 5-point calibration\r\n");
+        log_printf("[TOUCH] no valid calib data, start 4-point calibration\r\n");
         return touch_calibrate();
     }
     log_printf("[TOUCH] calib loaded from EEPROM\r\n");

@@ -299,7 +299,7 @@ static void gui_process_mem_request(void)
 
 /* lv_init + 显示/输入端口初始化 + 主界面，循环调 lv_timer_handler()（5ms）。
  * LVGL 单任务访问模型：lv_* 调用只允许出现在本任务及其静态辅助函数。
- * 校准参数无效时 lv_port_indev_init 内部自动进五点校准（屏上黄十字）。 */
+ * 校准参数无效时 lv_port_indev_init 内部自动进四点校准（屏上黄十字）。 */
 static void vGuiTask(void *pvParameters)
 {
     sensor_msg_t  msg;
