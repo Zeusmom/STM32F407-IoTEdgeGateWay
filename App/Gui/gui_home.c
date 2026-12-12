@@ -16,6 +16,12 @@
 #include <stdio.h>
 #include <string.h>
 
+/* 中文字体：1bpp 子集 + Montserrat fallback（ASCII/数字仍走原英文字体） */
+LV_FONT_DECLARE(lv_font_sc_14);
+LV_FONT_DECLARE(lv_font_sc_20);
+#define FONT_S   (&lv_font_sc_14)
+#define FONT_L   (&lv_font_sc_20)
+
 enum
 {
     PAGE_HOME = 0,
@@ -78,7 +84,7 @@ static lv_obj_t *s_alarm_max_lbl;
 static lv_obj_t *s_alarm_cur;
 static lv_obj_t *s_alarm_state;
 
-static const char *const k_ch_name[ALARM_CH_COUNT] = { "TEMP", "HUMI", "DIST" };
+static const char *const k_ch_name[ALARM_CH_COUNT] = { "温度", "湿度", "距离" };
 /* 阈值单位换算到读数值：温湿度按 0.1 单位比较，距离按 cm */
 static const int32_t k_ch_scale[ALARM_CH_COUNT] = { 10, 10, 1 };
 /* 滑块可设范围：DHT11 量程 0~50C / 0~100%RH，超声波 0~400cm */
@@ -185,7 +191,7 @@ static lv_obj_t *button_new(lv_obj_t *parent, lv_coord_t x, lv_coord_t y,
     }
     if (text != NULL)
     {
-        lv_obj_t *l = label_new(b, text, &lv_font_montserrat_14, COL_TEXT, 0, 0);
+        lv_obj_t *l = label_new(b, text, FONT_S, COL_TEXT, 0, 0);
         lv_obj_center(l);
     }
     return b;
@@ -193,8 +199,8 @@ static lv_obj_t *button_new(lv_obj_t *parent, lv_coord_t x, lv_coord_t y,
 
 static lv_obj_t *row_value(lv_obj_t *card, lv_coord_t y, const char *name)
 {
-    (void)label_new(card, name, &lv_font_montserrat_14, COL_MUTED, 10, y);
-    lv_obj_t *v = label_new(card, "--", &lv_font_montserrat_14, COL_TEXT, 96, y);
+    (void)label_new(card, name, FONT_S, COL_MUTED, 10, y);
+    lv_obj_t *v = label_new(card, "--", FONT_S, COL_TEXT, 96, y);
     lv_obj_set_width(v, 194);
     lv_label_set_long_mode(v, LV_LABEL_LONG_CLIP);
     return v;
@@ -202,8 +208,8 @@ static lv_obj_t *row_value(lv_obj_t *card, lv_coord_t y, const char *name)
 
 static void topbar(lv_obj_t *scr, const char *title, int idx)
 {
-    (void)label_new(scr, title, &lv_font_montserrat_14, COL_ACCENT, 12, 10);
-    s_top_cloud[idx] = label_new(scr, "BOOT", &lv_font_montserrat_14,
+    (void)label_new(scr, title, FONT_S, COL_ACCENT, 12, 10);
+    s_top_cloud[idx] = label_new(scr, "启动", FONT_S,
                                  COL_MUTED, 0, 0);
     lv_obj_align(s_top_cloud[idx], LV_ALIGN_TOP_RIGHT, -12, 10);
 }
@@ -225,7 +231,7 @@ static void nav_event(lv_event_t *e)
 
 static void nav_create(lv_obj_t *scr, int active)
 {
-    static const char *const names[PAGE_COUNT] = { "HOME", "CTRL", "ALARM", "CLOUD", "SYS" };
+    static const char *const names[PAGE_COUNT] = { "首页", "控制", "报警", "云端", "系统" };
     const lv_coord_t tab_w = (lv_coord_t)(320 / PAGE_COUNT);
 
     for (int i = 0; i < PAGE_COUNT; i++)
@@ -241,7 +247,7 @@ static void nav_create(lv_obj_t *scr, int active)
             lv_obj_set_style_bg_color(b, lv_color_hex(COL_ACCENT_DARK),
                                       LV_PART_MAIN | LV_STATE_PRESSED);
         }
-        lv_obj_t *l = label_new(b, names[i], &lv_font_montserrat_14,
+        lv_obj_t *l = label_new(b, names[i], FONT_S,
                                 i == active ? COL_ACCENT_ON : COL_MUTED, 0, 0);
         lv_obj_center(l);
     }
@@ -253,14 +259,14 @@ static void update_control(void)
     if (s_led_state != NULL)
     {
         uint8_t on = LED0_IS_ON() ? 1u : 0u;
-        lv_label_set_text(s_led_state, on ? "ON" : "OFF");
+        lv_label_set_text(s_led_state, on ? "开" : "关");
         lv_obj_set_style_text_color(s_led_state,
                                     lv_color_hex(on ? COL_ACCENT : COL_MUTED), 0);
     }
     if (s_beep_state != NULL)
     {
         uint8_t on = BEEP_IS_ON() ? 1u : 0u;
-        lv_label_set_text(s_beep_state, on ? "ON" : "OFF");
+        lv_label_set_text(s_beep_state, on ? "开" : "关");
         lv_obj_set_style_text_color(s_beep_state,
                                     lv_color_hex(on ? COL_WARN : COL_MUTED), 0);
     }
@@ -324,23 +330,23 @@ static void cal_confirm_event(lv_event_t *e)
 static void page_home_create(void)
 {
     lv_obj_t *scr = s_pages[PAGE_HOME];
-    topbar(scr, "EDGE GATEWAY", PAGE_HOME);
+    topbar(scr, "概览", PAGE_HOME);
 
     lv_obj_t *tc = card_new(scr, 10, 42, 146, 70);
-    (void)label_new(tc, "TEMPERATURE", &lv_font_montserrat_14, COL_MUTED, 10, 8);
-    s_temp_val = label_new(tc, "--.-", &lv_font_montserrat_20, COL_TEXT, 10, 30);
-    (void)label_new(tc, "C", &lv_font_montserrat_14, COL_MUTED, 118, 38);
+    (void)label_new(tc, "温度", FONT_S, COL_MUTED, 10, 8);
+    s_temp_val = label_new(tc, "--.-", FONT_L, COL_TEXT, 10, 30);
+    (void)label_new(tc, "C", FONT_S, COL_MUTED, 118, 38);
 
     lv_obj_t *hc = card_new(scr, 164, 42, 146, 70);
-    (void)label_new(hc, "HUMIDITY", &lv_font_montserrat_14, COL_MUTED, 10, 8);
-    s_humi_val = label_new(hc, "--.-", &lv_font_montserrat_20, COL_TEXT, 10, 30);
-    (void)label_new(hc, "%", &lv_font_montserrat_14, COL_MUTED, 118, 38);
+    (void)label_new(hc, "湿度", FONT_S, COL_MUTED, 10, 8);
+    s_humi_val = label_new(hc, "--.-", FONT_L, COL_TEXT, 10, 30);
+    (void)label_new(hc, "%", FONT_S, COL_MUTED, 118, 38);
 
     lv_obj_t *dc = card_new(scr, 10, 120, 300, 64);
-    (void)label_new(dc, "DISTANCE", &lv_font_montserrat_14, COL_MUTED, 12, 8);
-    s_sens_dist = label_new(dc, "---", &lv_font_montserrat_20, COL_TEXT, 12, 30);
-    (void)label_new(dc, "cm", &lv_font_montserrat_14, COL_MUTED, 88, 38);
-    s_dash_cache = label_new(dc, "cache: 0", &lv_font_montserrat_14,
+    (void)label_new(dc, "距离", FONT_S, COL_MUTED, 12, 8);
+    s_sens_dist = label_new(dc, "---", FONT_L, COL_TEXT, 12, 30);
+    (void)label_new(dc, "cm", FONT_S, COL_MUTED, 88, 38);
+    s_dash_cache = label_new(dc, "缓存 0", FONT_S,
                              COL_MUTED, 176, 34);
 
     nav_create(scr, PAGE_HOME);
@@ -350,21 +356,21 @@ static void page_home_create(void)
 static void page_control_create(void)
 {
     lv_obj_t *scr = s_pages[PAGE_CONTROL];
-    topbar(scr, "CONTROL", PAGE_CONTROL);
+    topbar(scr, "控制", PAGE_CONTROL);
 
     lv_obj_t *led = button_new(scr, 10, 42, 146, 60, NULL, led_event, NULL);
-    (void)label_new(led, "LED0", &lv_font_montserrat_14, COL_MUTED, 12, 8);
-    s_led_state = label_new(led, "OFF", &lv_font_montserrat_20, COL_MUTED, 12, 30);
+    (void)label_new(led, "灯光", FONT_S, COL_MUTED, 12, 8);
+    s_led_state = label_new(led, "关", FONT_L, COL_MUTED, 12, 30);
 
     lv_obj_t *beep = button_new(scr, 164, 42, 146, 60, NULL, beep_event, NULL);
-    (void)label_new(beep, "BEEP TEST", &lv_font_montserrat_14, COL_MUTED, 12, 8);
-    s_beep_state = label_new(beep, "OFF", &lv_font_montserrat_20, COL_MUTED, 12, 30);
+    (void)label_new(beep, "蜂鸣测试", FONT_S, COL_MUTED, 12, 8);
+    s_beep_state = label_new(beep, "关", FONT_L, COL_MUTED, 12, 30);
 
     lv_obj_t *ic = card_new(scr, 10, 110, 300, 80);
-    (void)label_new(ic, "UPLOAD INTERVAL", &lv_font_montserrat_14, COL_MUTED, 12, 8);
+    (void)label_new(ic, "上报周期", FONT_S, COL_MUTED, 12, 8);
     (void)button_new(ic, 12, 30, 48, 44, "-", interval_event, (void *)(intptr_t)-10);
     (void)button_new(ic, 240, 30, 48, 44, "+", interval_event, (void *)(intptr_t)10);
-    s_interval_val = label_new(ic, "10 s", &lv_font_montserrat_20, COL_TEXT, 0, 0);
+    s_interval_val = label_new(ic, "10 s", FONT_L, COL_TEXT, 0, 0);
     lv_obj_align(s_interval_val, LV_ALIGN_CENTER, 0, 12);
 
     nav_create(scr, PAGE_CONTROL);
@@ -404,9 +410,9 @@ static void alarm_refresh_limits(void)
     const char *unit = (ch == ALARM_CH_DIST) ? "cm" :
                        ((ch == ALARM_CH_TEMP) ? "C" : "%RH");
 
-    lv_label_set_text_fmt(s_alarm_min_lbl, "MIN  %d %s",
+    lv_label_set_text_fmt(s_alarm_min_lbl, "下限  %d %s",
                           (int)s_limits[ch].lo, unit);
-    lv_label_set_text_fmt(s_alarm_max_lbl, "MAX  %d %s",
+    lv_label_set_text_fmt(s_alarm_max_lbl, "上限  %d %s",
                           (int)s_limits[ch].hi, unit);
 }
 
@@ -421,7 +427,7 @@ static void alarm_refresh_status(void)
 
     if (!s_cur_ok[ch])
     {
-        lv_label_set_text(s_alarm_cur, "no data");
+        lv_label_set_text(s_alarm_cur, "无数据");
     }
     else if (ch == ALARM_CH_DIST)
     {
@@ -438,7 +444,7 @@ static void alarm_refresh_status(void)
 
     if (!s_alarm_active)
     {
-        lv_label_set_text(s_alarm_state, "NORMAL");
+        lv_label_set_text(s_alarm_state, "正常");
         lv_obj_set_style_text_color(s_alarm_state, lv_color_hex(COL_MUTED), 0);
     }
     else
@@ -457,12 +463,12 @@ static void alarm_refresh_status(void)
         }
         if (s_alarm_muted)
         {
-            lv_label_set_text_fmt(s_alarm_state, "MUTED %s", txt);
+            lv_label_set_text_fmt(s_alarm_state, "已静音 %s", txt);
             lv_obj_set_style_text_color(s_alarm_state, lv_color_hex(COL_WARN), 0);
         }
         else
         {
-            lv_label_set_text_fmt(s_alarm_state, "ALARM %s", txt);
+            lv_label_set_text_fmt(s_alarm_state, "报警 %s", txt);
             lv_obj_set_style_text_color(s_alarm_state, lv_color_hex(COL_ERROR), 0);
         }
     }
@@ -551,7 +557,7 @@ static void alarm_mute_event(lv_event_t *e)
 static void page_alarm_create(void)
 {
     lv_obj_t *scr = s_pages[PAGE_ALARM];
-    topbar(scr, "ALARM LIMITS", PAGE_ALARM);
+    topbar(scr, "报警限值", PAGE_ALARM);
 
     for (int i = 0; i < ALARM_CH_COUNT; i++)
     {
@@ -559,19 +565,19 @@ static void page_alarm_create(void)
         s_ch_btn[i] = button_new(scr, x, 40, 98, 28, NULL, alarm_ch_event,
                                  (void *)(intptr_t)i);
         s_ch_lbl[i] = label_new(s_ch_btn[i], k_ch_name[i],
-                                &lv_font_montserrat_14, COL_MUTED, 0, 0);
+                                FONT_S, COL_MUTED, 0, 0);
         lv_obj_center(s_ch_lbl[i]);
     }
 
-    s_alarm_min_lbl = label_new(scr, "MIN", &lv_font_montserrat_14, COL_MUTED, 10, 72);
+    s_alarm_min_lbl = label_new(scr, "下限", FONT_S, COL_MUTED, 10, 72);
     s_alarm_min_sl = slider_new(scr, 10, 90, 300, 0);
-    s_alarm_max_lbl = label_new(scr, "MAX", &lv_font_montserrat_14, COL_MUTED, 10, 112);
+    s_alarm_max_lbl = label_new(scr, "上限", FONT_S, COL_MUTED, 10, 112);
     s_alarm_max_sl = slider_new(scr, 10, 130, 300, 1);
 
     lv_obj_t *sc = card_new(scr, 10, 152, 300, 46);
-    s_alarm_cur = label_new(sc, "--", &lv_font_montserrat_14, COL_TEXT, 10, 4);
-    s_alarm_state = label_new(sc, "NORMAL", &lv_font_montserrat_14, COL_MUTED, 10, 24);
-    (void)button_new(sc, 196, 7, 92, 32, "MUTE", alarm_mute_event, NULL);
+    s_alarm_cur = label_new(sc, "--", FONT_S, COL_TEXT, 10, 4);
+    s_alarm_state = label_new(sc, "正常", FONT_S, COL_MUTED, 10, 24);
+    (void)button_new(sc, 196, 7, 92, 32, "静音", alarm_mute_event, NULL);
 
     nav_create(scr, PAGE_ALARM);
     alarm_ch_select(ALARM_CH_TEMP);
@@ -581,16 +587,16 @@ static void page_alarm_create(void)
 static void page_cloud_create(void)
 {
     lv_obj_t *scr = s_pages[PAGE_CLOUD];
-    topbar(scr, "CLOUD LINK", PAGE_CLOUD);
+    topbar(scr, "云端链路", PAGE_CLOUD);
 
     lv_obj_t *c = card_new(scr, 10, 42, 300, 150);
-    s_cloud_state   = row_value(c, 8,   "STATE");
-    s_cloud_host    = row_value(c, 36,  "BROKER");
-    s_cloud_ip      = row_value(c, 64,  "LOCAL IP");
-    s_cloud_topic   = row_value(c, 92,  "TOPIC");
-    s_cloud_pending = row_value(c, 120, "CACHE");
+    s_cloud_state   = row_value(c, 8,   "状态");
+    s_cloud_host    = row_value(c, 36,  "服务器");
+    s_cloud_ip      = row_value(c, 64,  "本机地址");
+    s_cloud_topic   = row_value(c, 92,  "主题");
+    s_cloud_pending = row_value(c, 120, "缓存");
 
-    lv_label_set_text(s_cloud_state, "BOOT");
+    lv_label_set_text(s_cloud_state, "启动");
     lv_label_set_text(s_cloud_host, app_cloud_host());
     lv_label_set_text(s_cloud_ip, app_cloud_ip());
     lv_label_set_text(s_cloud_topic, app_cloud_topic());
@@ -602,20 +608,20 @@ static void page_cloud_create(void)
 static void page_system_create(void)
 {
     lv_obj_t *scr = s_pages[PAGE_SYSTEM];
-    topbar(scr, "SYSTEM", PAGE_SYSTEM);
+    topbar(scr, "系统", PAGE_SYSTEM);
 
     lv_obj_t *c = card_new(scr, 10, 42, 300, 100);
-    s_sys_fw    = row_value(c, 2,  "FIRMWARE");
-    s_sys_up    = row_value(c, 26, "UPTIME");
-    s_sys_cache = row_value(c, 50, "CACHE");
-    s_sys_ota   = row_value(c, 74, "OTA");
+    s_sys_fw    = row_value(c, 2,  "固件");
+    s_sys_up    = row_value(c, 26, "运行时间");
+    s_sys_cache = row_value(c, 50, "缓存");
+    s_sys_ota   = row_value(c, 74, "升级");
 
-    lv_label_set_text(s_sys_fw, "v0.7-Step26");
+    lv_label_set_text(s_sys_fw, "v0.8");
     lv_label_set_text(s_sys_up, "00:00:00");
     lv_label_set_text(s_sys_cache, "0 / 0");
-    lv_label_set_text(s_sys_ota, "IDLE");
+    lv_label_set_text(s_sys_ota, "空闲");
 
-    (void)button_new(scr, 10, 150, 300, 44, "TOUCH CALIBRATION",
+    (void)button_new(scr, 10, 150, 300, 44, "触摸校准",
                      cal_show_event, NULL);
     nav_create(scr, PAGE_SYSTEM);
 }
@@ -636,18 +642,18 @@ static void cal_overlay_create(void)
 
     lv_obj_t *dialog = card_new(s_cal_overlay, 0, 0, 280, 132);
     lv_obj_center(dialog);
-    (void)label_new(dialog, "Recalibrate touch?", &lv_font_montserrat_14,
+    (void)label_new(dialog, "重新校准触摸？", FONT_S,
                     COL_TEXT, 16, 12);
-    (void)label_new(dialog, "Four points required", &lv_font_montserrat_14,
+    (void)label_new(dialog, "需要依次点击四点", FONT_S,
                     COL_MUTED, 16, 40);
 
-    (void)button_new(dialog, 16, 76, 120, 44, "CANCEL", cal_cancel_event, NULL);
+    (void)button_new(dialog, 16, 76, 120, 44, "取消", cal_cancel_event, NULL);
     lv_obj_t *start = button_new(dialog, 144, 76, 120, 44, NULL,
                                  cal_confirm_event, NULL);
     lv_obj_set_style_bg_color(start, lv_color_hex(COL_ACCENT), 0);
     lv_obj_set_style_bg_color(start, lv_color_hex(COL_ACCENT_DARK),
                               LV_PART_MAIN | LV_STATE_PRESSED);
-    lv_obj_t *sl = label_new(start, "START", &lv_font_montserrat_14, COL_ACCENT_ON, 0, 0);
+    lv_obj_t *sl = label_new(start, "开始", FONT_S, COL_ACCENT_ON, 0, 0);
     lv_obj_center(sl);
 
     lv_obj_add_flag(s_cal_overlay, LV_OBJ_FLAG_HIDDEN);
@@ -667,7 +673,7 @@ static void ota_overlay_create(void)
     lv_obj_set_style_pad_all(s_ota_overlay, 0, 0);
     lv_obj_clear_flag(s_ota_overlay, LV_OBJ_FLAG_SCROLLABLE);
 
-    (void)label_new(s_ota_overlay, "OTA UPDATE", &lv_font_montserrat_14, COL_ACCENT, 12, 10);
+    (void)label_new(s_ota_overlay, "升级中", FONT_S, COL_ACCENT, 12, 10);
 
     s_ota_bar = lv_bar_create(s_ota_overlay);
     lv_obj_set_pos(s_ota_bar, 12, 38);
@@ -676,7 +682,7 @@ static void ota_overlay_create(void)
     lv_obj_set_style_bg_color(s_ota_bar, lv_color_hex(COL_BORDER), LV_PART_MAIN);
     lv_obj_set_style_bg_color(s_ota_bar, lv_color_hex(COL_ACCENT), LV_PART_INDICATOR);
 
-    s_ota_pct = label_new(s_ota_overlay, "0%", &lv_font_montserrat_14, COL_MUTED, 12, 58);
+    s_ota_pct = label_new(s_ota_overlay, "0%", FONT_S, COL_MUTED, 12, 58);
     lv_obj_add_flag(s_ota_overlay, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -737,10 +743,10 @@ static void update_system(void)
                    (unsigned long)pending, (unsigned long)dropped);
     lv_label_set_text(s_sys_cache, buf);
 
-    (void)snprintf(buf, sizeof(buf), "cache: %lu", (unsigned long)pending);
+    (void)snprintf(buf, sizeof(buf), "缓存 %lu", (unsigned long)pending);
     lv_label_set_text(s_dash_cache, buf);
 
-    (void)snprintf(buf, sizeof(buf), "%lu pending", (unsigned long)pending);
+    (void)snprintf(buf, sizeof(buf), "%lu 待传", (unsigned long)pending);
     lv_label_set_text(s_cloud_pending, buf);
 
     const char *ip = app_cloud_ip();
@@ -749,23 +755,23 @@ static void update_system(void)
     app_ota_state_t st = app_ota_get_state();
     if (st == APP_OTA_DOWNLOAD)
     {
-        (void)snprintf(buf, sizeof(buf), "DOWNLOAD %lu%%",
+        (void)snprintf(buf, sizeof(buf), "下载 %lu%%",
                        (unsigned long)app_ota_get_progress());
         lv_obj_set_style_text_color(s_sys_ota, lv_color_hex(COL_ACCENT), 0);
     }
     else if (st == APP_OTA_READY)
     {
-        (void)snprintf(buf, sizeof(buf), "READY");
+        (void)snprintf(buf, sizeof(buf), "就绪");
         lv_obj_set_style_text_color(s_sys_ota, lv_color_hex(COL_ACCENT), 0);
     }
     else if (st == APP_OTA_ERROR)
     {
-        (void)snprintf(buf, sizeof(buf), "ERROR");
+        (void)snprintf(buf, sizeof(buf), "错误");
         lv_obj_set_style_text_color(s_sys_ota, lv_color_hex(COL_ERROR), 0);
     }
     else
     {
-        (void)snprintf(buf, sizeof(buf), "IDLE");
+        (void)snprintf(buf, sizeof(buf), "空闲");
         lv_obj_set_style_text_color(s_sys_ota, lv_color_hex(COL_MUTED), 0);
     }
     lv_label_set_text(s_sys_ota, buf);
@@ -951,17 +957,17 @@ void gui_home_alarm_mute(void)
 
 void gui_home_update_cloud(app_cloud_state_t st, const char *host)
 {
-    const char *name = "boot";
+    const char *name = "启动";
     uint32_t color = COL_MUTED;
 
     switch (st)
     {
-        case APP_CLOUD_ONLINE: name = "online"; color = COL_ACCENT; break;
-        case APP_CLOUD_MQTT:   name = "MQTT..."; color = COL_WARN; break;
-        case APP_CLOUD_TCP:    name = "TCP..."; color = COL_WARN; break;
-        case APP_CLOUD_WIFI:   name = "WiFi..."; color = COL_WARN; break;
-        case APP_CLOUD_RETRY:  name = "retry..."; color = COL_ERROR; break;
-        default:               name = "boot"; color = COL_MUTED; break;
+        case APP_CLOUD_ONLINE: name = "在线"; color = COL_ACCENT; break;
+        case APP_CLOUD_MQTT:   name = "MQTT中"; color = COL_WARN; break;
+        case APP_CLOUD_TCP:    name = "TCP中"; color = COL_WARN; break;
+        case APP_CLOUD_WIFI:   name = "WiFi中"; color = COL_WARN; break;
+        case APP_CLOUD_RETRY:  name = "重试"; color = COL_ERROR; break;
+        default:               name = "启动"; color = COL_MUTED; break;
     }
 
     for (int i = 0; i < PAGE_COUNT; i++)
