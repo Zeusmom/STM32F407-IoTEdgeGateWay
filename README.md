@@ -52,7 +52,9 @@ IoTEdgeGateway/
 ├─ FreeRTOS/            FreeRTOS 内核与移植层
 ├─ ThirdParty/          LVGL、cJSON
 ├─ tools/               OTA 固件服务器
-└─ flash_ota.ps1        编译与分区烧录脚本
+├─ build.bat            命令行编译（自动定位工具链，输出 build/）
+├─ flash.bat            编译并通过 ST-LINK 烧录应用
+└─ flash_ota.ps1        PowerShell 一键编译与分区烧录脚本
 ```
 
 ## 私有配置
@@ -85,16 +87,22 @@ Copy-Item App/Config/app_secrets.example.h App/Config/app_secrets.h
 
 CubeMX 重新生成代码前，请启用 **Keep User Code when re-generating**。LVGL 和 cJSON 位于 `ThirdParty`，不属于 CubeMX 管理的中间件目录。
 
-### GCC 构建脚本
+### 命令行编译（Windows）
 
-项目也提供 PowerShell 构建入口：
+根目录提供两个批处理脚本，自动定位 ARM GCC 工具链：
 
-```powershell
-powershell.exe -ExecutionPolicy Bypass -File .codebuddy/build.ps1
-powershell.exe -ExecutionPolicy Bypass -File Bootloader/build_boot.ps1
+```bat
+build.bat          REM 仅编译，生成 build\IoTEdgeGateway.elf / .hex / .bin
+flash.bat          REM 若产物缺失则先编译，再通过 ST-LINK 烧录应用
 ```
 
-脚本中的 ARM GCC 和 STM32CubeProgrammer 路径需要根据本机安装位置调整。
+工具链查找顺序：环境变量 `GCC_PATH` → `PATH` 中的 `arm-none-eabi-gcc` → 常见 STM32CubeIDE 安装目录。烧录器查找顺序：环境变量 `STLINK_CLI` → `PATH` → STM32CubeProgrammer / ST-LINK Utility 标准安装目录。
+
+Bootloader 仍使用独立脚本构建：
+
+```powershell
+powershell.exe -ExecutionPolicy Bypass -File Bootloader/build_boot.ps1
+```
 
 ## 烧录与 OTA 分区
 
@@ -144,7 +152,7 @@ powershell.exe -ExecutionPolicy Bypass -File Bootloader/build_boot.ps1
 在能够访问设备的电脑或服务器上运行：
 
 ```powershell
-python tools/ota_server.py --host 192.168.1.100 --port 9000 --file .codebuddy/build_out/IoTEdgeGateway.bin
+python tools/ota_server.py --host 192.168.1.100 --port 9000 --file build/IoTEdgeGateway.bin
 ```
 
 其中 `--host` 必须替换为设备实际能够访问的局域网地址。脚本会输出固件大小、CRC32 和可下发的 OTA JSON 命令。设备校验成功并写入 READY 元数据后复位，由 Bootloader 完成搬运。

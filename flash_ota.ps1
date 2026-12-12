@@ -36,22 +36,50 @@ if ($EraseAll -and $AppOnly) {
     throw "EraseAll 会擦掉 Bootloader，不能只烧应用；请去掉 AppOnly，脚本会擦除后同时烧两份"
 }
 
-$cliCandidates = @(
-    "D:\File\STM32CubeIDE_2.2.0\STM32CubeIDE\plugins\com.st.stm32cube.ide.mcu.externaltools.cubeprogrammer.win32_2.2.500.202603051304\tools\bin\STM32_Programmer_CLI.exe",
-    "C:\Program Files\STMicroelectronics\STM32Cube\STM32CubeProgrammer\bin\STM32_Programmer_CLI.exe",
-    "C:\Program Files (x86)\STMicroelectronics\STM32Cube\STM32CubeProgrammer\bin\STM32_Programmer_CLI.exe"
-)
-$cli = $cliCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-if (-not $cli) {
-    throw "找不到 STM32_Programmer_CLI.exe，请修改脚本顶部的 cliCandidates 路径"
+function Find-FirstExisting {
+    param([string[]]$Paths)
+    foreach ($p in $Paths) {
+        if ($p -and (Test-Path -LiteralPath $p)) { return $p }
+    }
+    return $null
 }
 
-$tool = "D:\File\STM32CubeIDE_2.2.0\STM32CubeIDE\plugins\com.st.stm32cube.ide.mcu.externaltools.gnu-tools-for-stm32.14.3.rel1.win32_1.0.100.202602081740\tools\bin"
-$objcopy = Join-Path $tool "arm-none-eabi-objcopy.exe"
+function Search-CubeIdeTool {
+    param([string]$FileName)
+    $roots = @("C:\ST", $env:LOCALAPPDATA, "C:\Program Files\STMicroelectronics\STM32Cube", "D:\File")
+    foreach ($r in $roots) {
+        if (-not (Test-Path -LiteralPath $r)) { continue }
+        $ideDirs = Get-ChildItem -LiteralPath $r -Filter "STM32CubeIDE*" -Directory -ErrorAction SilentlyContinue
+        foreach ($d in $ideDirs) {
+            $found = Get-ChildItem -LiteralPath $d.FullName -Recurse -Filter $FileName -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($found) { return $found.FullName }
+        }
+    }
+    return $null
+}
+
+# STM32_Programmer_CLI: env STLINK_CLI -> PATH -> standard install -> CubeIDE plugin
+$cli = Find-FirstExisting @(
+    $env:STLINK_CLI,
+    (Get-Command STM32_Programmer_CLI -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source),
+    "C:\Program Files\STMicroelectronics\STM32Cube\STM32CubeProgrammer\bin\STM32_Programmer_CLI.exe",
+    "C:\Program Files (x86)\STMicroelectronics\STM32Cube\STM32CubeProgrammer\bin\STM32_Programmer_CLI.exe",
+    (Search-CubeIdeTool "STM32_Programmer_CLI.exe")
+)
+if (-not $cli) {
+    throw "找不到 STM32_Programmer_CLI.exe：请安装 STM32CubeProgrammer，或设置环境变量 STLINK_CLI 指向其路径"
+}
+
+# arm-none-eabi-objcopy: env GCC_PATH -> PATH -> CubeIDE gnu-tools
+$objcopy = Find-FirstExisting @(
+    $(if ($env:GCC_PATH) { Join-Path $env:GCC_PATH "arm-none-eabi-objcopy.exe" }),
+    (Get-Command arm-none-eabi-objcopy -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source),
+    (Search-CubeIdeTool "arm-none-eabi-objcopy.exe")
+)
 
 $bootBin = Join-Path $proj "Bootloader\build_out\Bootloader.bin"
-$appElf = Join-Path $proj ".codebuddy\build_out\IoTEdgeGateway.elf"
-$appBin = Join-Path $proj ".codebuddy\build_out\IoTEdgeGateway.bin"
+$appElf = Join-Path $proj "build\IoTEdgeGateway.elf"
+$appBin = Join-Path $proj "build\IoTEdgeGateway.bin"
 
 function Invoke-Cli {
     param([string[]]$CliArgs)
@@ -71,7 +99,7 @@ function Invoke-Cli {
 
 if (-not $NoBuild) {
     Write-Host "== 编译应用 ==" -ForegroundColor Cyan
-    & (Join-Path $proj ".codebuddy\build.ps1")
+    & (Join-Path $proj "build.bat")
     if ($LASTEXITCODE -ne 0) {
         throw "应用编译失败"
     }
@@ -91,7 +119,7 @@ if (-not $AppOnly) {
 
 if (-not $BootOnly) {
     if (-not (Test-Path $appElf)) {
-        throw "找不到 $appElf，请先运行 .\.codebuddy\build.ps1"
+        throw "找不到 $appElf，请先运行 .\build.bat"
     }
 
     $needObjcopy = $true
