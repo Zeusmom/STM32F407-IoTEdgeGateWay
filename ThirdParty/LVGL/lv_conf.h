@@ -36,7 +36,7 @@
 /* ------------------------------ 显示 ------------------------------------- */
 #define LV_DISP_DEF_REFR_PERIOD 30      /* 刷新周期 ms */
 #define LV_DPI_DEF              130
-#define LV_USE_PERF_MONITOR     1       /* 验证期：屏幕角落显示 FPS/CPU 占用，稳定后改 0 */
+#define LV_USE_PERF_MONITOR     0       /* 关闭角落 FPS/CPU 叠加显示（调试期曾为 1） */
 
 /* ------------------------------ 输入 ------------------------------------- */
 #define LV_INDEV_DEF_READ_PERIOD 30     /* 触摸读取周期 ms */

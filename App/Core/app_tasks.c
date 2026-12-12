@@ -68,7 +68,19 @@ static void vKeyTask(void *pvParameters)
             case KEY0_EVENT: LED0_TOGGLE(); log_printf("[KEY] KEY0 -> LED0 toggle\r\n"); break;
             case KEY1_EVENT: gui_home_page_request(-1); log_printf("[KEY] KEY1 -> page prev\r\n"); break;
             case KEY2_EVENT: gui_home_page_request(1);  log_printf("[KEY] KEY2 -> page next\r\n"); break;
-            case KEY3_EVENT: BEEP_TOGGLE(); log_printf("[KEY] KEY3 -> BEEP toggle\r\n"); break;
+            case KEY3_EVENT:
+                /* 报警期间 KEY3 静音，平时仍为蜂鸣器开关 */
+                if (gui_home_alarm_active())
+                {
+                    gui_home_alarm_mute();
+                    log_printf("[KEY] KEY3 -> mute alarm\r\n");
+                }
+                else
+                {
+                    BEEP_TOGGLE();
+                    log_printf("[KEY] KEY3 -> BEEP toggle\r\n");
+                }
+                break;
             default: break;
         }
 

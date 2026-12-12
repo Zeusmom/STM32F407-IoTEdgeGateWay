@@ -1,7 +1,7 @@
 /**
   ******************************************************************************
   * @file    gui_home.c
-  * @brief   4 页交互界面：概览 / 控制 / 云端 / 系统（触摸导航 + KEY 翻页）
+  * @brief   5 页交互界面：概览 / 控制 / 报警 / 云端 / 系统（触摸导航 + KEY 翻页）
   ******************************************************************************
   */
 #include "gui_home.h"
@@ -14,28 +14,45 @@
 #include "lvgl.h"
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 enum
 {
     PAGE_HOME = 0,
     PAGE_CONTROL,
+    PAGE_ALARM,
     PAGE_CLOUD,
     PAGE_SYSTEM,
     PAGE_COUNT
 };
 
-/* 浅色简约风：浅灰底 + 柔和近白卡片 + 深蓝强调（降低整体亮度） */
-#define COL_BG           0xE8ECF1u
-#define COL_CARD         0xFAFBFDu
-#define COL_CARD_ACTIVE  0xD9E4F5u
-#define COL_BORDER       0xD3DAE3u
-#define COL_TEXT         0x1F2933u
-#define COL_MUTED        0x6B7785u
-#define COL_ACCENT       0x1D4ED8u
-#define COL_ACCENT_DARK  0x163BA8u
-#define COL_ACCENT_ON    0xFFFFFFu
-#define COL_WARN         0xB86A00u
-#define COL_ERROR        0xC6281Cu
+/* 报警通道：温度 / 湿度 / 距离（本机无光照传感器） */
+enum
+{
+    ALARM_CH_TEMP = 0,
+    ALARM_CH_HUMI,
+    ALARM_CH_DIST,
+    ALARM_CH_COUNT
+};
+
+typedef struct
+{
+    int32_t lo;
+    int32_t hi;
+} alarm_limit_t;
+
+/* 浅色简约风（低亮度版）：灰底 + 灰白卡片 + 深蓝强调 */
+#define COL_BG           0xDCE2E9u
+#define COL_CARD         0xEFF2F6u
+#define COL_CARD_ACTIVE  0xCCD9ECu
+#define COL_BORDER       0xC3CCD7u
+#define COL_TEXT         0x1B2430u
+#define COL_MUTED        0x5A6673u
+#define COL_ACCENT       0x1B49C4u
+#define COL_ACCENT_DARK  0x143796u
+#define COL_ACCENT_ON    0xF7F9FCu
+#define COL_WARN         0xA65F00u
+#define COL_ERROR        0xB02318u
 
 static lv_obj_t *s_pages[PAGE_COUNT];
 static lv_obj_t *s_top_cloud[PAGE_COUNT];
@@ -50,6 +67,45 @@ static lv_obj_t *s_dash_cache;
 static lv_obj_t *s_led_state;
 static lv_obj_t *s_beep_state;
 static lv_obj_t *s_interval_val;
+
+/* 报警页 */
+static lv_obj_t *s_ch_btn[ALARM_CH_COUNT];
+static lv_obj_t *s_ch_lbl[ALARM_CH_COUNT];
+static lv_obj_t *s_alarm_min_sl;
+static lv_obj_t *s_alarm_max_sl;
+static lv_obj_t *s_alarm_min_lbl;
+static lv_obj_t *s_alarm_max_lbl;
+static lv_obj_t *s_alarm_cur;
+static lv_obj_t *s_alarm_state;
+
+static const char *const k_ch_name[ALARM_CH_COUNT] = { "TEMP", "HUMI", "DIST" };
+/* 阈值单位换算到读数值：温湿度按 0.1 单位比较，距离按 cm */
+static const int32_t k_ch_scale[ALARM_CH_COUNT] = { 10, 10, 1 };
+/* 滑块可设范围：DHT11 量程 0~50C / 0~100%RH，超声波 0~400cm */
+static const int32_t k_ch_min[ALARM_CH_COUNT] = { 0, 0, 0 };
+static const int32_t k_ch_max[ALARM_CH_COUNT] = { 60, 100, 400 };
+
+/* 默认阈值放宽，避免常温常湿下误报；用户可在报警页收窄 */
+static alarm_limit_t s_limits[ALARM_CH_COUNT] = {
+    { 0, 50 },      /* 温度 0~50 C */
+    { 0, 100 },     /* 湿度 0~100 %RH */
+    { 0, 400 },     /* 距离 0~400 cm */
+};
+static int32_t s_cur_val[ALARM_CH_COUNT];      /* 当前读数（温湿度为 0.1 单位） */
+static uint8_t s_cur_ok[ALARM_CH_COUNT];       /* 1=读数有效 */
+
+static int s_ch_sel;
+static uint8_t s_alarm_updating;               /* 程序化改滑块时抑制回调写入 */
+static volatile uint8_t s_alarm_mute_req;
+static volatile uint8_t s_alarm_active;
+static uint8_t s_alarm_bad;                    /* 越限通道位掩码 */
+static uint8_t s_alarm_muted;
+static uint8_t s_alarm_sound;                  /* 1=当前蜂鸣由报警占用 */
+static uint32_t s_alarm_timer_ms;
+
+static void alarm_eval(void);
+static void alarm_refresh_status(void);
+static void alarm_slider_event(lv_event_t *e);
 
 /* 云端页 */
 static lv_obj_t *s_cloud_state;
@@ -169,11 +225,12 @@ static void nav_event(lv_event_t *e)
 
 static void nav_create(lv_obj_t *scr, int active)
 {
-    static const char *const names[PAGE_COUNT] = { "HOME", "CTRL", "CLOUD", "SYS" };
+    static const char *const names[PAGE_COUNT] = { "HOME", "CTRL", "ALARM", "CLOUD", "SYS" };
+    const lv_coord_t tab_w = (lv_coord_t)(320 / PAGE_COUNT);
 
     for (int i = 0; i < PAGE_COUNT; i++)
     {
-        lv_obj_t *b = button_new(scr, (lv_coord_t)(i * 80), 204, 80, 36,
+        lv_obj_t *b = button_new(scr, (lv_coord_t)(i * tab_w), 204, tab_w, 36,
                                  NULL, nav_event, (void *)(intptr_t)i);
         lv_obj_set_style_radius(b, 0, 0);
         lv_obj_set_style_border_width(b, 0, 0);
@@ -313,6 +370,213 @@ static void page_control_create(void)
     nav_create(scr, PAGE_CONTROL);
 }
 
+/* ------------------------------ 报警页 ------------------------------------ */
+static lv_obj_t *slider_new(lv_obj_t *parent, lv_coord_t x, lv_coord_t y,
+                            lv_coord_t w, int is_max)
+{
+    lv_obj_t *sl = lv_slider_create(parent);
+    lv_obj_set_pos(sl, x, y);
+    lv_obj_set_size(sl, w, 18);
+    lv_obj_set_style_bg_color(sl, lv_color_hex(COL_BORDER), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(sl, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_radius(sl, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(sl, lv_color_hex(COL_ACCENT), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(sl, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_obj_set_style_radius(sl, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(sl, lv_color_hex(COL_CARD), LV_PART_KNOB);
+    lv_obj_set_style_bg_opa(sl, LV_OPA_COVER, LV_PART_KNOB);
+    lv_obj_set_style_border_width(sl, 2, LV_PART_KNOB);
+    lv_obj_set_style_border_color(sl, lv_color_hex(COL_ACCENT), LV_PART_KNOB);
+    lv_obj_set_style_pad_all(sl, 4, LV_PART_KNOB);   /* 旋钮外扩，便于手指按住 */
+    lv_obj_add_event_cb(sl, alarm_slider_event, LV_EVENT_VALUE_CHANGED,
+                        (void *)(intptr_t)is_max);
+    return sl;
+}
+
+/* 阈值文字：MIN/MAX + 所选通道当前阈值 */
+static void alarm_refresh_limits(void)
+{
+    if (s_alarm_min_lbl == NULL)
+    {
+        return;
+    }
+    int ch = s_ch_sel;
+    const char *unit = (ch == ALARM_CH_DIST) ? "cm" :
+                       ((ch == ALARM_CH_TEMP) ? "C" : "%RH");
+
+    lv_label_set_text_fmt(s_alarm_min_lbl, "MIN  %d %s",
+                          (int)s_limits[ch].lo, unit);
+    lv_label_set_text_fmt(s_alarm_max_lbl, "MAX  %d %s",
+                          (int)s_limits[ch].hi, unit);
+}
+
+/* 状态行：当前读数 + NORMAL / ALARM / MUTED */
+static void alarm_refresh_status(void)
+{
+    if (s_alarm_state == NULL)
+    {
+        return;
+    }
+    int ch = s_ch_sel;
+
+    if (!s_cur_ok[ch])
+    {
+        lv_label_set_text(s_alarm_cur, "no data");
+    }
+    else if (ch == ALARM_CH_DIST)
+    {
+        lv_label_set_text_fmt(s_alarm_cur, "%d cm",
+                              (int)(s_cur_val[ch] / k_ch_scale[ch]));
+    }
+    else
+    {
+        lv_label_set_text_fmt(s_alarm_cur, "%d.%d %s",
+                              (int)(s_cur_val[ch] / 10),
+                              (int)(s_cur_val[ch] % 10),
+                              (ch == ALARM_CH_TEMP) ? "C" : "%RH");
+    }
+
+    if (!s_alarm_active)
+    {
+        lv_label_set_text(s_alarm_state, "NORMAL");
+        lv_obj_set_style_text_color(s_alarm_state, lv_color_hex(COL_MUTED), 0);
+    }
+    else
+    {
+        /* 显示具体是哪个通道越限，避免在其它通道页误以为正常 */
+        char txt[32] = "";
+        const char *sep = "";
+        for (int i = 0; i < ALARM_CH_COUNT; i++)
+        {
+            if (s_alarm_bad & (1u << i))
+            {
+                size_t n = strlen(txt);
+                (void)snprintf(&txt[n], sizeof(txt) - n, "%s%s", sep, k_ch_name[i]);
+                sep = ",";
+            }
+        }
+        if (s_alarm_muted)
+        {
+            lv_label_set_text_fmt(s_alarm_state, "MUTED %s", txt);
+            lv_obj_set_style_text_color(s_alarm_state, lv_color_hex(COL_WARN), 0);
+        }
+        else
+        {
+            lv_label_set_text_fmt(s_alarm_state, "ALARM %s", txt);
+            lv_obj_set_style_text_color(s_alarm_state, lv_color_hex(COL_ERROR), 0);
+        }
+    }
+}
+
+static void alarm_ch_select(int ch)
+{
+    s_ch_sel = ch;
+
+    for (int i = 0; i < ALARM_CH_COUNT; i++)
+    {
+        uint8_t on = (i == ch) ? 1u : 0u;
+        lv_obj_set_style_bg_color(s_ch_btn[i],
+                                  lv_color_hex(on ? COL_ACCENT : COL_CARD), 0);
+        lv_obj_set_style_bg_color(s_ch_btn[i],
+                                  lv_color_hex(on ? COL_ACCENT_DARK : COL_CARD_ACTIVE),
+                                  LV_PART_MAIN | LV_STATE_PRESSED);
+        lv_obj_set_style_text_color(s_ch_lbl[i],
+                                    lv_color_hex(on ? COL_ACCENT_ON : COL_MUTED), 0);
+    }
+
+    /* 程序化改滑块会触发 VALUE_CHANGED，用标志避免回调回写阈值 */
+    s_alarm_updating = 1u;
+    lv_slider_set_range(s_alarm_min_sl, k_ch_min[ch], k_ch_max[ch]);
+    lv_slider_set_range(s_alarm_max_sl, k_ch_min[ch], k_ch_max[ch]);
+    lv_slider_set_value(s_alarm_min_sl, s_limits[ch].lo, LV_ANIM_OFF);
+    lv_slider_set_value(s_alarm_max_sl, s_limits[ch].hi, LV_ANIM_OFF);
+    s_alarm_updating = 0u;
+
+    alarm_refresh_limits();
+    alarm_refresh_status();
+}
+
+static void alarm_ch_event(lv_event_t *e)
+{
+    alarm_ch_select((int)(intptr_t)lv_event_get_user_data(e));
+}
+
+static void alarm_slider_event(lv_event_t *e)
+{
+    if (s_alarm_updating)
+    {
+        return;
+    }
+
+    lv_obj_t *sl = (lv_obj_t *)lv_event_get_target(e);
+    int is_max = (int)(intptr_t)lv_event_get_user_data(e);
+    int ch = s_ch_sel;
+    int32_t v = lv_slider_get_value(sl);
+
+    /* 上下限互锁：拖 MIN 超过 MAX 时钳到 MAX，反之同理 */
+    if (is_max)
+    {
+        if (v < s_limits[ch].lo)
+        {
+            v = s_limits[ch].lo;
+            s_alarm_updating = 1u;
+            lv_slider_set_value(sl, v, LV_ANIM_OFF);
+            s_alarm_updating = 0u;
+        }
+        s_limits[ch].hi = v;
+    }
+    else
+    {
+        if (v > s_limits[ch].hi)
+        {
+            v = s_limits[ch].hi;
+            s_alarm_updating = 1u;
+            lv_slider_set_value(sl, v, LV_ANIM_OFF);
+            s_alarm_updating = 0u;
+        }
+        s_limits[ch].lo = v;
+    }
+
+    alarm_refresh_limits();
+    alarm_eval();          /* 调阈值后立即重算，不必等下一个周期 */
+    alarm_refresh_status();
+}
+
+static void alarm_mute_event(lv_event_t *e)
+{
+    (void)e;
+    s_alarm_mute_req = 1u;   /* 交给 GUI 主循环统一处理 */
+}
+
+static void page_alarm_create(void)
+{
+    lv_obj_t *scr = s_pages[PAGE_ALARM];
+    topbar(scr, "ALARM LIMITS", PAGE_ALARM);
+
+    for (int i = 0; i < ALARM_CH_COUNT; i++)
+    {
+        lv_coord_t x = (lv_coord_t)(8 + i * 103);
+        s_ch_btn[i] = button_new(scr, x, 40, 98, 28, NULL, alarm_ch_event,
+                                 (void *)(intptr_t)i);
+        s_ch_lbl[i] = label_new(s_ch_btn[i], k_ch_name[i],
+                                &lv_font_montserrat_14, COL_MUTED, 0, 0);
+        lv_obj_center(s_ch_lbl[i]);
+    }
+
+    s_alarm_min_lbl = label_new(scr, "MIN", &lv_font_montserrat_14, COL_MUTED, 10, 72);
+    s_alarm_min_sl = slider_new(scr, 10, 90, 300, 0);
+    s_alarm_max_lbl = label_new(scr, "MAX", &lv_font_montserrat_14, COL_MUTED, 10, 112);
+    s_alarm_max_sl = slider_new(scr, 10, 130, 300, 1);
+
+    lv_obj_t *sc = card_new(scr, 10, 152, 300, 46);
+    s_alarm_cur = label_new(sc, "--", &lv_font_montserrat_14, COL_TEXT, 10, 4);
+    s_alarm_state = label_new(sc, "NORMAL", &lv_font_montserrat_14, COL_MUTED, 10, 24);
+    (void)button_new(sc, 196, 7, 92, 32, "MUTE", alarm_mute_event, NULL);
+
+    nav_create(scr, PAGE_ALARM);
+    alarm_ch_select(ALARM_CH_TEMP);
+}
+
 /* ------------------------------ 云端页 ------------------------------------ */
 static void page_cloud_create(void)
 {
@@ -346,7 +610,7 @@ static void page_system_create(void)
     s_sys_cache = row_value(c, 50, "CACHE");
     s_sys_ota   = row_value(c, 74, "OTA");
 
-    lv_label_set_text(s_sys_fw, "v0.6-Step24");
+    lv_label_set_text(s_sys_fw, "v0.7-Step26");
     lv_label_set_text(s_sys_up, "00:00:00");
     lv_label_set_text(s_sys_cache, "0 / 0");
     lv_label_set_text(s_sys_ota, "IDLE");
@@ -417,12 +681,49 @@ static void ota_overlay_create(void)
 }
 
 /* ------------------------------ 周期刷新 ---------------------------------- */
+/* 越限判定：任一有效通道超出上下限即报警；全部回到范围内自动解除并保留静音复位 */
+static void alarm_eval(void)
+{
+    uint8_t bad = 0;
+
+    for (int i = 0; i < ALARM_CH_COUNT; i++)
+    {
+        if (!s_cur_ok[i])
+        {
+            continue;   /* 无有效读数（如超声波未回波）不参与判定 */
+        }
+        if (s_cur_val[i] < (s_limits[i].lo * k_ch_scale[i]) ||
+            s_cur_val[i] > (s_limits[i].hi * k_ch_scale[i]))
+        {
+            bad |= (uint8_t)(1u << i);
+        }
+    }
+    s_alarm_bad = bad;
+
+    if (bad == 0u)
+    {
+        s_alarm_active = 0u;
+        s_alarm_muted = 0u;
+        return;
+    }
+
+    if (!s_alarm_active)
+    {
+        /* 新报警：解除静音并立即响一拍 */
+        s_alarm_active = 1u;
+        s_alarm_muted = 0u;
+        s_alarm_timer_ms = (uint32_t)xTaskGetTickCount();
+    }
+}
+
 static void update_system(void)
 {
     uint32_t sec = (uint32_t)(xTaskGetTickCount() / configTICK_RATE_HZ);
     char buf[32];
 
     update_control();
+    alarm_eval();
+    alarm_refresh_status();
 
     (void)snprintf(buf, sizeof(buf), "%02lu:%02lu:%02lu",
                    (unsigned long)(sec / 3600u),
@@ -494,6 +795,7 @@ void gui_home_show(void)
 
     page_home_create();
     page_control_create();
+    page_alarm_create();
     page_cloud_create();
     page_system_create();
     cal_overlay_create();
@@ -556,6 +858,42 @@ void gui_home_process(void)
         update_control();
     }
 
+    /* 手动静音请求（触摸 MUTE 或 KEY3），统一在主循环改状态 */
+    if (s_alarm_mute_req)
+    {
+        s_alarm_mute_req = 0u;
+        if (s_alarm_active)
+        {
+            s_alarm_muted = 1u;
+            alarm_refresh_status();
+        }
+    }
+
+    /* 报警间歇鸣叫：响 200ms / 停 800ms，静音或回到正常即停 */
+    if (s_alarm_active && !s_alarm_muted)
+    {
+        if ((int32_t)(now - s_alarm_timer_ms) >= 0)
+        {
+            if (s_alarm_sound)
+            {
+                BEEP_OFF();
+                s_alarm_sound = 0u;
+                s_alarm_timer_ms = now + pdMS_TO_TICKS(800);
+            }
+            else if (!s_beep_pulse)   /* BEEP TEST 进行中不抢占 */
+            {
+                BEEP_ON();
+                s_alarm_sound = 1u;
+                s_alarm_timer_ms = now + pdMS_TO_TICKS(200);
+            }
+        }
+    }
+    else if (s_alarm_sound)
+    {
+        BEEP_OFF();
+        s_alarm_sound = 0u;
+    }
+
     if ((now - s_last_sys_ms) >= pdMS_TO_TICKS(500))
     {
         s_last_sys_ms = now;
@@ -573,6 +911,11 @@ void gui_home_update_sensor(int t_int, int t_dec, int h_int, int h_dec)
     {
         lv_label_set_text_fmt(s_humi_val, "%d.%d", h_int, h_dec);
     }
+
+    s_cur_val[ALARM_CH_TEMP] = (int32_t)t_int * 10 + t_dec;
+    s_cur_val[ALARM_CH_HUMI] = (int32_t)h_int * 10 + h_dec;
+    s_cur_ok[ALARM_CH_TEMP] = 1u;
+    s_cur_ok[ALARM_CH_HUMI] = 1u;
 }
 
 void gui_home_update_distance(uint16_t dist_cm, uint8_t valid)
@@ -588,6 +931,22 @@ void gui_home_update_distance(uint16_t dist_cm, uint8_t valid)
             lv_label_set_text(s_sens_dist, "---");
         }
     }
+
+    s_cur_ok[ALARM_CH_DIST] = valid ? 1u : 0u;
+    if (valid)
+    {
+        s_cur_val[ALARM_CH_DIST] = (int32_t)dist_cm;
+    }
+}
+
+int gui_home_alarm_active(void)
+{
+    return (s_alarm_active != 0u) ? 1 : 0;
+}
+
+void gui_home_alarm_mute(void)
+{
+    s_alarm_mute_req = 1u;
 }
 
 void gui_home_update_cloud(app_cloud_state_t st, const char *host)
