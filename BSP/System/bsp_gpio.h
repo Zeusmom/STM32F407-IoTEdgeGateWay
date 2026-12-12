@@ -39,6 +39,10 @@ extern "C" {
 #define BEEP_OFF()       HAL_GPIO_WritePin(BEED_GPIO_Port, BEED_Pin, GPIO_PIN_RESET)
 #define BEEP_TOGGLE()    HAL_GPIO_TogglePin(BEED_GPIO_Port, BEED_Pin)
 
+/* 从输出寄存器读取真实状态，KEY、云端和 GUI 操作后保持一致 */
+#define LED0_IS_ON()     ((LED0_GPIO_Port->ODR & LED0_Pin) == 0u)
+#define BEEP_IS_ON()     ((BEED_GPIO_Port->ODR & BEED_Pin) != 0u)
+
 /* ============================ 按键（按下为低） =========================== */
 #define KEY0_DOWN()      (HAL_GPIO_ReadPin(KEY0_GPIO_Port, KEY0_Pin) == GPIO_PIN_RESET)  /* PF9 */
 #define KEY1_DOWN()      (HAL_GPIO_ReadPin(KEY1_GPIO_Port, KEY1_Pin) == GPIO_PIN_RESET)  /* PF8 */

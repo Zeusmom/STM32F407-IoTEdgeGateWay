@@ -51,7 +51,7 @@ static uint32_t s_last_pub_seq = 0;
 static uint32_t s_pub_cnt = 0;
 static uint32_t s_last_pub_ms = 0;
 static uint32_t s_last_cache_ms = 0;
-static uint32_t s_pub_ms = CLOUD_PUB_MS;   /* 可被下行 interval 命令修改 */
+static volatile uint32_t s_pub_ms = CLOUD_PUB_MS;   /* 下行 interval 命令 / GUI 可修改 */
 static uint32_t s_last_ping = 0;
 static uint8_t  s_pong = 0;
 
@@ -62,6 +62,18 @@ static char     s_ip[20];
 static uint32_t now_ms(void)
 {
     return (uint32_t)xTaskGetTickCount();
+}
+
+uint32_t app_cloud_get_pub_interval_s(void)
+{
+    return s_pub_ms / 1000u;
+}
+
+void app_cloud_set_pub_interval_s(uint32_t sec)
+{
+    if (sec < 10u) { sec = 10u; }
+    if (sec > 300u) { sec = 300u; }
+    s_pub_ms = sec * 1000u;
 }
 
 /* ============================ MQTT 组包 =============================== */
@@ -288,10 +300,9 @@ static void cloud_handle_cmd(const char *payload, int len)
         else if (strcmp(cmd->valuestring, "interval") == 0 && cJSON_IsNumber(val))
         {
             int sec = val->valueint;
-            if (sec < 10)  sec = 10;    /* 巴法云免费版约 10 条/分钟（含心跳） */
-            if (sec > 300) sec = 300;
-            s_pub_ms = (uint32_t)sec * 1000u;
-            log_printf("[CMD] interval=%ds\r\n", sec);
+            app_cloud_set_pub_interval_s((sec < 0) ? 0u : (uint32_t)sec);
+            log_printf("[CMD] interval=%lus\r\n",
+                       (unsigned long)app_cloud_get_pub_interval_s());
         }
         else if (strcmp(cmd->valuestring, "mem") == 0)
         {

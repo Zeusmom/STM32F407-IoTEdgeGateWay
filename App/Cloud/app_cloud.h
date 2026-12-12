@@ -7,6 +7,8 @@
 #ifndef APP_CLOUD_H
 #define APP_CLOUD_H
 
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -36,6 +38,10 @@ const char *app_cloud_host(void);
 
 /* 当前订阅/下行的基础主题（如 YOUR_TOPIC） */
 const char *app_cloud_topic(void);
+
+/* 上报周期（秒），GUI 与云端 interval 命令共用，范围 10~300s */
+uint32_t app_cloud_get_pub_interval_s(void);
+void     app_cloud_set_pub_interval_s(uint32_t sec);
 
 #ifdef __cplusplus
 }
