@@ -24,14 +24,18 @@ enum
     PAGE_COUNT
 };
 
-#define COL_BG           0x0B0F14u
-#define COL_CARD         0x151C24u
-#define COL_CARD_ACTIVE  0x223040u
-#define COL_TEXT         0xE6EDF3u
-#define COL_MUTED        0x8B98A5u
-#define COL_ACCENT       0x00E0A4u
-#define COL_WARN         0xF5A524u
-#define COL_ERROR        0xFF5C5Cu
+/* 浅色简约风：浅灰底 + 柔和近白卡片 + 深蓝强调（降低整体亮度） */
+#define COL_BG           0xE8ECF1u
+#define COL_CARD         0xFAFBFDu
+#define COL_CARD_ACTIVE  0xD9E4F5u
+#define COL_BORDER       0xD3DAE3u
+#define COL_TEXT         0x1F2933u
+#define COL_MUTED        0x6B7785u
+#define COL_ACCENT       0x1D4ED8u
+#define COL_ACCENT_DARK  0x163BA8u
+#define COL_ACCENT_ON    0xFFFFFFu
+#define COL_WARN         0xB86A00u
+#define COL_ERROR        0xC6281Cu
 
 static lv_obj_t *s_pages[PAGE_COUNT];
 static lv_obj_t *s_top_cloud[PAGE_COUNT];
@@ -95,7 +99,8 @@ static lv_obj_t *card_new(lv_obj_t *parent, lv_coord_t x, lv_coord_t y,
     lv_obj_set_size(c, w, h);
     lv_obj_set_style_bg_color(c, lv_color_hex(COL_CARD), 0);
     lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(c, 0, 0);
+    lv_obj_set_style_border_width(c, 1, 0);
+    lv_obj_set_style_border_color(c, lv_color_hex(COL_BORDER), 0);
     lv_obj_set_style_radius(c, 10, 0);
     lv_obj_set_style_pad_all(c, 0, 0);
     lv_obj_clear_flag(c, LV_OBJ_FLAG_SCROLLABLE);
@@ -112,7 +117,8 @@ static lv_obj_t *button_new(lv_obj_t *parent, lv_coord_t x, lv_coord_t y,
     lv_obj_set_style_bg_color(b, lv_color_hex(COL_CARD), 0);
     lv_obj_set_style_bg_color(b, lv_color_hex(COL_CARD_ACTIVE),
                               LV_PART_MAIN | LV_STATE_PRESSED);
-    lv_obj_set_style_border_width(b, 0, 0);
+    lv_obj_set_style_border_width(b, 1, 0);
+    lv_obj_set_style_border_color(b, lv_color_hex(COL_BORDER), 0);
     lv_obj_set_style_radius(b, 8, 0);
     lv_obj_set_style_pad_all(b, 0, 0);
     lv_obj_set_style_shadow_width(b, 0, 0);
@@ -170,9 +176,16 @@ static void nav_create(lv_obj_t *scr, int active)
         lv_obj_t *b = button_new(scr, (lv_coord_t)(i * 80), 204, 80, 36,
                                  NULL, nav_event, (void *)(intptr_t)i);
         lv_obj_set_style_radius(b, 0, 0);
+        lv_obj_set_style_border_width(b, 0, 0);
         lv_obj_set_style_bg_color(b, lv_color_hex(i == active ? COL_ACCENT : COL_CARD), 0);
+        if (i == active)
+        {
+            /* 选中页为蓝底白字，按下态保持深蓝以免白字短暂不可读 */
+            lv_obj_set_style_bg_color(b, lv_color_hex(COL_ACCENT_DARK),
+                                      LV_PART_MAIN | LV_STATE_PRESSED);
+        }
         lv_obj_t *l = label_new(b, names[i], &lv_font_montserrat_14,
-                                i == active ? COL_BG : COL_MUTED, 0, 0);
+                                i == active ? COL_ACCENT_ON : COL_MUTED, 0, 0);
         lv_obj_center(l);
     }
 }
@@ -350,7 +363,7 @@ static void cal_overlay_create(void)
     lv_obj_set_pos(s_cal_overlay, 0, 0);
     lv_obj_set_size(s_cal_overlay, 320, 240);
     lv_obj_set_style_bg_color(s_cal_overlay, lv_color_hex(COL_BG), 0);
-    lv_obj_set_style_bg_opa(s_cal_overlay, LV_OPA_70, 0);
+    lv_obj_set_style_bg_opa(s_cal_overlay, LV_OPA_90, 0);
     lv_obj_set_style_border_width(s_cal_overlay, 0, 0);
     lv_obj_set_style_radius(s_cal_overlay, 0, 0);
     lv_obj_set_style_pad_all(s_cal_overlay, 0, 0);
@@ -368,7 +381,9 @@ static void cal_overlay_create(void)
     lv_obj_t *start = button_new(dialog, 144, 76, 120, 44, NULL,
                                  cal_confirm_event, NULL);
     lv_obj_set_style_bg_color(start, lv_color_hex(COL_ACCENT), 0);
-    lv_obj_t *sl = label_new(start, "START", &lv_font_montserrat_14, COL_BG, 0, 0);
+    lv_obj_set_style_bg_color(start, lv_color_hex(COL_ACCENT_DARK),
+                              LV_PART_MAIN | LV_STATE_PRESSED);
+    lv_obj_t *sl = label_new(start, "START", &lv_font_montserrat_14, COL_ACCENT_ON, 0, 0);
     lv_obj_center(sl);
 
     lv_obj_add_flag(s_cal_overlay, LV_OBJ_FLAG_HIDDEN);
@@ -394,7 +409,7 @@ static void ota_overlay_create(void)
     lv_obj_set_pos(s_ota_bar, 12, 38);
     lv_obj_set_size(s_ota_bar, 236, 12);
     lv_bar_set_range(s_ota_bar, 0, 100);
-    lv_obj_set_style_bg_color(s_ota_bar, lv_color_hex(0x2A3542), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_ota_bar, lv_color_hex(COL_BORDER), LV_PART_MAIN);
     lv_obj_set_style_bg_color(s_ota_bar, lv_color_hex(COL_ACCENT), LV_PART_INDICATOR);
 
     s_ota_pct = label_new(s_ota_overlay, "0%", &lv_font_montserrat_14, COL_MUTED, 12, 58);
