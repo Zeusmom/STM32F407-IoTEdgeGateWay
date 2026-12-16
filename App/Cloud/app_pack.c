@@ -68,16 +68,57 @@ int app_pack_sensor_json(const sensor_msg_t *msg, char *out, uint32_t out_size)
         cJSON_AddStringToObject(params, "humi", "null");
     }
 
-    /* 超声波测距：超时/未完成时上报 null，不伪造 0 cm */
+    /* 光照 + UV：采样失败时上报 null，不伪造 0 */
     char val[16];
-    if (msg->distance_valid)
+    if (msg->lux_valid)
     {
-        snprintf(val, sizeof(val), "%u cm", (unsigned)msg->distance_cm);
-        cJSON_AddStringToObject(params, "dist", val);
+        snprintf(val, sizeof(val), "%u", (unsigned)msg->lux);
+        cJSON_AddStringToObject(params, "lux", val);
     }
     else
     {
-        cJSON_AddStringToObject(params, "dist", "null");
+        cJSON_AddStringToObject(params, "lux", "null");
+    }
+
+    if (msg->uv_valid)
+    {
+        snprintf(val, sizeof(val), "%u.%u", (unsigned)(msg->uv_x10 / 10u),
+                 (unsigned)(msg->uv_x10 % 10u));
+        cJSON_AddStringToObject(params, "uv", val);
+    }
+    else
+    {
+        cJSON_AddStringToObject(params, "uv", "null");
+    }
+
+    /* 气压（BMP280）：Pa 转 hPa 一位小数，失败报 null */
+    if (msg->press_valid)
+    {
+        uint32_t hpax10 = msg->press_pa / 10u;      /* 101320Pa → 10132 (0.1hPa) */
+        snprintf(val, sizeof(val), "%lu.%lu",
+                 (unsigned long)(hpax10 / 10u), (unsigned long)(hpax10 % 10u));
+        cJSON_AddStringToObject(params, "press", val);
+    }
+    else
+    {
+        cJSON_AddStringToObject(params, "press", "null");
+    }
+
+    /* 气体三合一（TVOC-301，USART3 异步广播）：无有效帧时 null */
+    if (msg->gas_valid)
+    {
+        snprintf(val, sizeof(val), "%u", (unsigned)msg->tvoc);
+        cJSON_AddStringToObject(params, "tvoc", val);
+        snprintf(val, sizeof(val), "%u", (unsigned)msg->hcho);
+        cJSON_AddStringToObject(params, "hcho", val);
+        snprintf(val, sizeof(val), "%u", (unsigned)msg->eco2);
+        cJSON_AddStringToObject(params, "eco2", val);
+    }
+    else
+    {
+        cJSON_AddStringToObject(params, "tvoc", "null");
+        cJSON_AddStringToObject(params, "hcho", "null");
+        cJSON_AddStringToObject(params, "eco2", "null");
     }
 
     /* 打印成紧凑文本，拷到调用方缓冲后立即释放（不在 FreeRTOS 堆滞留） */

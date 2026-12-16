@@ -34,6 +34,10 @@
 #define CLOUD_TOPIC_POST      BEMFA_TOPIC "/up"      /* 上行：只更新云端数据 */
 #define CLOUD_TOPIC_SET       BEMFA_TOPIC            /* 下行：订阅基础主题 */
 #define CLOUD_RECONNECT_MS    5000u                  /* 断线退避 */
+
+/* NTP 授时（WiFi 连上后、开 MQTT TCP 前，临时 UDP 连接查询一次） */
+#define NTP_SERVER            "ntp.aliyun.com"
+#define NTP_PORT              123u
 #define CLOUD_PING_MS         20000u                 /* 心跳周期（keepalive 30s） */
 #define CLOUD_PUB_MS          10000u                 /* 上报节流：免费版约 10 条/分钟 */
 

@@ -1,7 +1,7 @@
 /**
   ******************************************************************************
   * @file    app_tasks.c
-  * @brief   应用任务实现：vKeyTask（按键+心跳）、vSensorTask（DHT11）
+  * @brief   应用任务实现：vKeyTask（按键+心跳）、vSensorTask（多传感器采集）
   *
   *  任务/栈/优先级集中定义见文件末尾 app_tasks_create()，新增任务只改那里。
   ******************************************************************************
@@ -9,8 +9,12 @@
 #include "app_tasks.h"
 #include "bsp_gpio.h"
 #include "bsp_uart.h"
-#include "bsp_dht11.h"
-#include "bsp_ultrasonic.h"
+#include "bsp_bh1750.h"
+#include "bsp_guva_s12sd.h"
+#include "bsp_tvoc301.h"
+#include "bsp_aht20.h"
+#include "bsp_bmp280.h"
+#include "bsp_i2c_scan.h"
 #include "bsp_spi1_w25q.h"
 #include "bsp_i2c_at24c02.h"
 #include "bsp_lcd.h"
@@ -36,18 +40,80 @@ volatile uint8_t g_sram_test_done = 0;
 /* 传感器采样序号（随 sensor_msg_t.seq 投递，供丢帧诊断） */
 static uint32_t s_sensor_seq = 0;
 
+/* ====================== 任务探针（复位后定位卡死点） ====================== */
+/* 计数器存放在 RTC 备份寄存器 BKP8R~BKP13R：IWDG/软件复位不清零（仅掉电丢）。
+ * 每次上电打印一次上一轮的值再清零，用于回答"复位前哪个任务的循环停止推进了"。
+ * PROBE_ENABLE=1 启用（排查复位/卡死时打开）；=0 全部编译为空操作。 */
+#define PROBE_ENABLE   0
+
+#define PROBE_SENSOR   8u
+#define PROBE_GUI      10u
+#define PROBE_KEY      11u
+#define PROBE_WDG      12u
+#define PROBE_STAGE    13u   /* 传感器任务阶段：1=扫描 2=初始化 3=存储 4=SRAM 5=主循环，
+                              * 10~18=存储自检细分（JEDEC/擦除/写/读/AT24C02） */
+
+#if PROBE_ENABLE
+static volatile uint32_t *probe_reg(uint32_t idx)
+{
+    return (volatile uint32_t *)(RTC_BASE + 0x50u + (idx * 4u));
+}
+
+void probe_inc(uint32_t idx)
+{
+    *probe_reg(idx) = (*probe_reg(idx) + 1u) & 0xFFFFFu;
+}
+
+void probe_set(uint32_t idx, uint32_t v)
+{
+    *probe_reg(idx) = v & 0xFFFFFu;
+}
+
+static void probe_report(void)
+{
+    __HAL_RCC_PWR_CLK_ENABLE();
+    HAL_PWR_EnableBkUpAccess();
+    log_printf("[PROBE] sensor=%lu cloud=%lu gui=%lu key=%lu wdg=%lu stage=%lu\r\n",
+               (unsigned long)*probe_reg(PROBE_SENSOR),
+               (unsigned long)*probe_reg(9u),
+               (unsigned long)*probe_reg(PROBE_GUI),
+               (unsigned long)*probe_reg(PROBE_KEY),
+               (unsigned long)*probe_reg(PROBE_WDG),
+               (unsigned long)*probe_reg(PROBE_STAGE));
+    for (uint32_t i = 8u; i <= 13u; i++)
+    {
+        probe_set(i, 0u);
+    }
+}
+#else
+void probe_inc(uint32_t idx)          { (void)idx; }
+void probe_set(uint32_t idx, uint32_t v) { (void)idx; (void)v; }
+static void probe_report(void)         { }
+#endif
+
 /* ============================ 日志策略（调试降噪） ======================== */
 /* 周期性日志改为"状态变化立即打印 + 相同状态按间隔提醒"，避免刷屏淹没调试信息 */
-#define LOG_HEARTBEAT_SEC    10u   /* 心跳间隔秒数；0=完全关闭 */
-#define LOG_DHT11_SAME_SEC   30u   /* DHT11 相同结果重复提醒间隔秒；0=只报变化 */
+#define LOG_HEARTBEAT_SEC    10u   /* 心跳间隔秒数（排查期间临时调小；稳定后改回 10）；0=关闭 */
 #define LOG_TOUCH_ECHO       1     /* 触摸坐标回显；0=静默（校准提示不受影响） */
 #define GUI_BOOT_LOG         0     /* GUI 启动四步插桩日志；定位问题时改 1 */
 
 /* ====================== 传感器数据源选择（Step12） ======================== */
 /* 1=模拟温湿度（60s 缓变；仅用于无传感器时验证上屏/上行闭环）
- * 0=真实 DHT11 采样（数据脚 PA15 / CubeMX 标签 DHT11_TEMP，映射见 bsp_dht11.h）；
- *   当前已接真机并板验通过，需退回仿真时改回 1 重编译 */
+ * 0=真实采样：温湿度来自 AHT20（I2C1 0x38，DHT11 已于 Step33 移除）；
+ *   需退回仿真时改回 1 重编译 */
 #define SENSOR_SIMULATE      0
+
+/* ====================== 传感器使能开关（逐个排查用） ====================== */
+/* 1=启用该传感器，0=完全跳过（不初始化、不读取、不打印）。
+ * 未启用的通道在云端上报为 null、界面显示 ---，不影响其它通道。 */
+#define SENSOR_EN_BH1750     1
+#define SENSOR_EN_GUVA       1
+#define SENSOR_EN_AHT20      1
+#define SENSOR_EN_BMP280     1
+#define SENSOR_EN_TVOC301    0
+
+/* 上电存储自检（W25Q128 擦写读 + AT24C02 写读）。纯诊断用途，置 0 可跳过 */
+#define STORAGE_SELFTEST_EN  1
 
 /* ============================ 按键 + 心跳任务 ============================= */
 /* 10ms 周期扫描（key_scan 内部消抖）：KEY0 翻转 LED0，KEY1/KEY2 翻页，KEY3 蜂鸣器；
@@ -62,6 +128,7 @@ static void vKeyTask(void *pvParameters)
 
     for (;;)
     {
+        probe_inc(PROBE_KEY);
         ev = key_scan();
         switch (ev)
         {
@@ -89,10 +156,11 @@ static void vKeyTask(void *pvParameters)
         if ((now - last_ms) >= LOG_HEARTBEAT_SEC * 1000u)
         {
             last_ms = now;
-            log_printf("[HEARTBEAT] up=%lu s, tim7_tick=%lu, tick=%lu\r\n",
+            log_printf("[HEARTBEAT] up=%lu s, tim7_tick=%lu, tick=%lu, wdg_feed=%lu\r\n",
                        (unsigned long)(now / 1000),
                        (unsigned long)g_tim7_1ms,
-                       (unsigned long)now);
+                       (unsigned long)now,
+                       (unsigned long)bsp_iwdg_feed_count());
         }
 #endif
 
@@ -107,7 +175,9 @@ static void storage_selftest(void)
 {
     /* ---- W25Q128 ---- */
     uint8_t id[3] = {0};
+    probe_set(PROBE_STAGE, 10u);          /* 10=读 JEDEC 前 */
     uint8_t ret = w25_read_jedec_id(id);
+    probe_set(PROBE_STAGE, 11u);          /* 11=已读 JEDEC */
     uint8_t id_ok = (ret == W25_OK && id[0] == 0xEF && id[1] == 0x40 && id[2] == 0x18);
 
     if (ret != W25_OK)
@@ -128,9 +198,13 @@ static void storage_selftest(void)
             wbuf[i] = (uint8_t)(i + 1);
         }
 
+        probe_set(PROBE_STAGE, 12u);      /* 12=擦除前 */
         uint8_t err = w25_erase_sector(0);
+        probe_set(PROBE_STAGE, 13u);      /* 13=擦除后，写入前 */
         if (err == W25_OK) { err = w25_write(0, wbuf, sizeof(wbuf)); }
+        probe_set(PROBE_STAGE, 14u);      /* 14=写入后，读取前 */
         if (err == W25_OK) { err = w25_read(0, rbuf, sizeof(rbuf)); }
+        probe_set(PROBE_STAGE, 15u);      /* 15=读取后 */
 
         if (err == W25_OK && memcmp(wbuf, rbuf, sizeof(wbuf)) == 0)
         {
@@ -145,11 +219,14 @@ static void storage_selftest(void)
     /* ---- AT24C02 ---- */
     static uint8_t aw[8] = {0x10, 0x32, 0x54, 0x76, 0x98, 0xBA, 0xDC, 0xFE};
     uint8_t ar[8] = {0};
+    probe_set(PROBE_STAGE, 16u);          /* 16=AT24C02 写入前 */
     uint8_t ret2 = at24c02_write(0x00, aw, sizeof(aw));
+    probe_set(PROBE_STAGE, 17u);          /* 17=AT24C02 写入后 */
 
     if (ret2 == AT24C02_OK)
     {
         ret2 = at24c02_read(0x00, ar, sizeof(ar));
+        probe_set(PROBE_STAGE, 18u);      /* 18=AT24C02 读取后 */
     }
 
     if (ret2 == AT24C02_OK && memcmp(aw, ar, sizeof(aw)) == 0)
@@ -182,22 +259,58 @@ static void sensor_simulate(sensor_msg_t *msg)
 static void vSensorTask(void *pvParameters)
 {
     sensor_msg_t  msg;
-    dht11_data_t  d;
-    /* 降噪：状态/数值变化立即打印；不变时按 LOG_DHT11_SAME_SEC 提醒一次 */
-    uint8_t  last_ret = 0xFF;
-    uint8_t  last_temp = 0xFF, last_humi = 0xFF;
-    uint32_t last_print_tick = 0;
     static char json[APP_PACK_JSON_SIZE];   /* 封包输出缓冲（静态，不占栈） */
 
-    if (dht11_init() != 0)
+    /* 上电先扫一次 I2C 总线：全 NACK=总线级故障，部分 ACK=个别器件问题 */
+    probe_set(PROBE_STAGE, 1u);
+    (void)bsp_i2c_scan();
+    probe_set(PROBE_STAGE, 2u);
+
+#if SENSOR_EN_BH1750
+    if (bh1750_init() != 0)
     {
-        log_printf("[DHT11] DWT init failed\r\n");
+        log_printf("[BH1750] init failed, check PB6/PB7 wiring\r\n");
     }
+#endif
+#if SENSOR_EN_TVOC301
+    if (tvoc301_init() != 0)
+    {
+        log_printf("[TVOC] uart init failed\r\n");
+    }
+#endif
+#if SENSOR_EN_AHT20
+    if (aht20_init() != 0)
+    {
+        log_printf("[AHT20] init failed, check PB6/PB7 wiring\r\n");
+    }
+#endif
+#if SENSOR_EN_BMP280
+    {
+        int bmp_ret = bmp280_init();
+        if (bmp_ret != 0)
+        {
+            if (bmp280_chip_id() == 0u)
+            {
+                log_printf("[BMP280] no ack on 0x76/0x77 (check VCC=3.3V, SCL/SDA, CSB->VCC)\r\n");
+            }
+            else
+            {
+                log_printf("[BMP280] wrong chip id=0x%02X (expect 0x58/0x60)\r\n",
+                           (unsigned)bmp280_chip_id());
+            }
+        }
+    }
+#endif
+    probe_set(PROBE_STAGE, 3u);
     app_pack_init();   /* Step15：cJSON 钩子挂 FreeRTOS 堆 */
 
+    probe_set(PROBE_STAGE, 4u);
+#if STORAGE_SELFTEST_EN
     storage_selftest();   /* Step7：W25Q128 + AT24C02 自检（一次性） */
+#endif
 
     /* Step10：外部 SRAM 1MB 走马灯自检（一次性，~1.2s；结束前 GUI 禁用 SRAM） */
+    probe_set(PROBE_STAGE, 5u);
     uint32_t sram_fail_addr = 0;
     if (sram_selftest(&sram_fail_addr) == 0)
     {
@@ -216,33 +329,82 @@ static void vSensorTask(void *pvParameters)
 
     for (;;)
     {
+        probe_inc(PROBE_SENSOR);
 #if SENSOR_SIMULATE
         memset(&msg, 0, sizeof(msg));
         msg.seq     = ++s_sensor_seq;
         msg.tick_ms = (uint32_t)xTaskGetTickCount();
         sensor_simulate(&msg);
-        uint8_t ret = DHT11_OK;
-        d.temp_int = msg.temp_int;  d.temp_dec = msg.temp_dec;
-        d.humi_int = msg.humi_int;  d.humi_dec = msg.humi_dec;
 #else
-        uint8_t ret = dht11_read(&d);
         memset(&msg, 0, sizeof(msg));
         msg.seq     = ++s_sensor_seq;
         msg.tick_ms = (uint32_t)xTaskGetTickCount();
-        msg.valid   = (ret == DHT11_OK);
-        if (ret == DHT11_OK)
+#endif
+
+        /* 光照 + UV：同拍采集，各自独立判有效，互不影响 */
+        uint16_t uv_mv = 0u;
+        int      aht_ret = -1;
+#if SENSOR_EN_AHT20
+        aht_ret = aht20_trigger();                     /* 先触发，80ms 后再取结果 */
+#endif
+#if SENSOR_EN_BH1750
+        msg.lux_valid = (uint8_t)(bh1750_read(&msg.lux) == 0);
+#endif
+#if SENSOR_EN_GUVA
+        msg.uv_valid  = (uint8_t)(guva_read(&msg.uv_x10, &uv_mv) == 0);
+#endif
+
+#if SENSOR_EN_TVOC301
+        /* 气体三合一：模组周期广播，主循环只取"最新缓存帧"（0 等待）。
+         * 超过 5s 没有新帧即判为离线，避免掉线后一直显示陈旧数值。 */
         {
-            msg.temp_int = d.temp_int;  msg.temp_dec = d.temp_dec;
-            msg.humi_int = d.humi_int;  msg.humi_dec = d.humi_dec;
+            static tvoc301_data_t s_gas;
+            static uint32_t       s_gas_tick;
+            tvoc301_data_t fresh;
+
+            if (tvoc301_read(&fresh))
+            {
+                s_gas      = fresh;
+                s_gas_tick = fresh.tick_ms;
+            }
+            if ((s_gas_tick != 0u) && ((HAL_GetTick() - s_gas_tick) < 5000u))
+            {
+                msg.tvoc      = s_gas.tvoc;
+                msg.hcho      = s_gas.hcho;
+                msg.eco2      = s_gas.eco2;
+                msg.gas_valid = 1u;
+            }
         }
 #endif
 
-        /* 超声波：发 Trig 脉冲后等 Echo 回波完成 */
-        ultrasonic_start();
+        /* 温湿度：AHT20 为唯一数据源（DHT11 已移除）。
+         * 先触发，处理完其它传感器后再取结果，80ms 等待用 vTaskDelay 让出 CPU。
+         * CRC8 校验通过（aht_ret==0）才置 valid；失败则本拍温湿度为无效 */
+        int16_t  aht_t = 0;
+        uint16_t aht_h = 0;
+        if (aht_ret == 0)
+        {
+            vTaskDelay(pdMS_TO_TICKS(80));
+            aht_ret = aht20_read(&aht_t, &aht_h);
+        }        if (aht_ret == 0)
+        {
+            msg.valid    = 1u;
+            msg.temp_int = (int16_t)(aht_t / 10);
+            msg.temp_dec = (uint8_t)((aht_t % 10 < 0) ? -(aht_t % 10) : (aht_t % 10));
+            msg.humi_int = (int16_t)(aht_h / 10);
+            msg.humi_dec = (uint8_t)(aht_h % 10);
+        }
 
-        vTaskDelay(pdMS_TO_TICKS(80));  /* SR04 最长 400cm ≈ 23ms，80ms 足够 */
-
-        msg.distance_valid = ultrasonic_get_cm(&msg.distance_cm);
+        /* 气压：Normal 模式，读取零等待 */
+        int16_t  bmp_t = 0;
+        uint32_t press_pa = 0u;
+#if SENSOR_EN_BMP280
+        msg.press_valid = (uint8_t)(bmp280_read(&press_pa, &bmp_t) == 0);
+        if (msg.press_valid)
+        {
+            msg.press_pa = press_pa;
+        }
+#endif
 
         /* 发布最新快照：gui/net 各自独立跟踪序号取数（互不抢消息） */
         app_sensor_publish(&msg);
@@ -258,34 +420,132 @@ static void vSensorTask(void *pvParameters)
             log_printf("[PACK] build/validate FAILED (len=%d)\r\n", jlen);
         }
 
-        uint8_t changed = (ret != last_ret) ||
-                          (ret == DHT11_OK && (d.temp_int != last_temp ||
-                                               d.humi_int != last_humi));
-        uint32_t now = (uint32_t)xTaskGetTickCount();
-
-        if (changed || (now - last_print_tick) >= LOG_DHT11_SAME_SEC * 1000u)
+        /* 光照 / UV：数值变化才打印，避免 2s 一条刷屏。
+         * UV 按毫伏判断变化（指数分辨率只有 0.1，暗环境下恒 0 会看不到任何信息），
+         * 首拍 last_mv 初值 0xFFFF，故上电必打印一次，便于判断 ADC 是否工作。 */
         {
-            last_print_tick = now;
-            if (ret == DHT11_OK)
+#if SENSOR_EN_BH1750
+            static uint16_t last_lux = 0xFFFFu;
+#endif
+#if SENSOR_EN_GUVA
+            static uint16_t last_uv_mv = 0xFFFFu;
+            static uint8_t  last_uv_ok = 0xFFu;
+#endif
+#if SENSOR_EN_BH1750
+            if (msg.lux_valid && (msg.lux != last_lux))
             {
-                last_temp = d.temp_int;
-                last_humi = d.humi_int;
+                last_lux = msg.lux;
+                log_printf("[BH1750] %u lx\r\n", (unsigned)msg.lux);
             }
-            switch (ret)
+#endif
+#if SENSOR_EN_GUVA
+            if ((uv_mv != last_uv_mv) || (msg.uv_valid != last_uv_ok))
             {
-                case DHT11_OK:
-                    log_printf("[DHT11] temp=%d.%d C, humi=%d.%d %RH\r\n",
-                               d.temp_int, d.temp_dec, d.humi_int, d.humi_dec);
-                    break;
-                case DHT11_ERR_CHECKSUM:
-                    log_printf("[DHT11] checksum error, retry...\r\n");
-                    break;
-                default:
-                    log_printf("[DHT11] no response, check wiring\r\n");
-                    break;
+                last_uv_mv = uv_mv;
+                last_uv_ok = msg.uv_valid;
+                if (msg.uv_valid)
+                {
+                    log_printf("[UV] %u mV -> idx %u.%u\r\n", (unsigned)uv_mv,
+                               (unsigned)(msg.uv_x10 / 10u),
+                               (unsigned)(msg.uv_x10 % 10u));
+                }
+                else
+                {
+                    log_printf("[UV] adc read failed\r\n");
+                }
+            }
+#endif
+        }
+
+#if SENSOR_EN_TVOC301
+        /* 气体三合一：数值变化才打印（模组约 1s 一帧，2s 一拍无需逐帧刷屏） */
+        {
+            static uint16_t last_tvoc = 0xFFFFu;
+            static uint16_t last_hcho = 0xFFFFu;
+            static uint16_t last_eco2 = 0xFFFFu;
+            static uint8_t  last_gas_ok = 0xFFu;
+            if ((msg.gas_valid != last_gas_ok) ||
+                (msg.gas_valid && (msg.tvoc != last_tvoc ||
+                                   msg.hcho != last_hcho ||
+                                   msg.eco2 != last_eco2)))
+            {
+                last_gas_ok = msg.gas_valid;
+                if (msg.gas_valid)
+                {
+                    last_tvoc = msg.tvoc;
+                    last_hcho = msg.hcho;
+                    last_eco2 = msg.eco2;
+                    log_printf("[TVOC] tvoc=%u ug/m3, hcho=%u ug/m3, eco2=%u ppm\r\n",
+                               (unsigned)msg.tvoc, (unsigned)msg.hcho,
+                               (unsigned)msg.eco2);
+                }
+                else
+                {
+                    log_printf("[TVOC] no frame, check PB10/PB11 wiring (ok=%lu err=%lu)\r\n",
+                               (unsigned long)tvoc301_ok_cnt(),
+                               (unsigned long)tvoc301_err_cnt());
+                }
             }
         }
-        last_ret = ret;
+#endif
+
+        /* 温湿度（AHT20）/ 气压（BMP280）：数值变化才打印 */
+        {
+            static int16_t  last_at = 0x7FFF;
+            static uint16_t last_ah = 0xFFFF;
+            static uint32_t last_pa = 0u;
+            static int      last_aht_ret = 0x7FFF;
+            static uint8_t  last_bmp_ok = 0xFFu;
+
+#if SENSOR_EN_AHT20
+            if ((aht_ret != last_aht_ret) ||
+                (aht_ret == 0 && (aht_t != last_at || aht_h != last_ah)))
+            {
+                last_aht_ret = aht_ret;
+                if (aht_ret == 0)
+                {
+                    int16_t  at   = aht_t;
+                    const char *sg = (at < 0) ? "-" : "";
+                    if (at < 0) { at = (int16_t)(-at); }
+                    last_at = aht_t;
+                    last_ah = aht_h;
+                    log_printf("[AHT20] temp=%s%d.%d C, humi=%d.%d %%RH\r\n",
+                               sg, at / 10, at % 10, aht_h / 10, aht_h % 10);
+                }
+                else if (aht_ret == -2)
+                {
+                    log_printf("[AHT20] crc error, frame dropped\r\n");
+                }
+                else
+                {
+                    log_printf("[AHT20] no response, check PB6/PB7\r\n");
+                }
+            }
+#endif
+
+#if SENSOR_EN_BMP280
+            if ((msg.press_valid != last_bmp_ok) || (msg.press_valid && (msg.press_pa != last_pa)))
+            {
+                last_bmp_ok = msg.press_valid;
+                if (msg.press_valid)
+                {
+                    int16_t bt = bmp_t;
+                    const char *sg = (bt < 0) ? "-" : "";
+                    if (bt < 0) { bt = (int16_t)(-bt); }
+                    last_pa = msg.press_pa;
+                    log_printf("[BMP280] %lu.%lu hPa, t=%s%d.%d C\r\n",
+                               (unsigned long)(msg.press_pa / 100u),
+                               (unsigned long)((msg.press_pa / 10u) % 10u),
+                               sg, bt / 10, bt % 10);
+                }
+                else
+                {
+                    log_printf("[BMP280] read failed\r\n");
+                }
+            }
+#endif
+        }
+
         vTaskDelay(pdMS_TO_TICKS(2000));
     }
 }
@@ -346,6 +606,7 @@ static void vGuiTask(void *pvParameters)
 
     for (;;)
     {
+        probe_inc(PROBE_GUI);
         lv_timer_handler();               /* LVGL 任务处理（刷新/输入/动画） */
         gui_home_process();               /* 翻页请求 + 系统页周期刷新 */
         gui_process_mem_request();        /* mem 命令的 LVGL 部分只在此任务执行 */
@@ -358,7 +619,7 @@ static void vGuiTask(void *pvParameters)
         }
         if (last.valid)
         {
-            /* 温湿度变化才刷新；DHT11 失效不影响超声波更新 */
+            /* 温湿度变化才刷新；AHT20 失效不影响光照/气压更新 */
             static int last_ti = -1, last_td = -1, last_hi = -1, last_hd = -1;
             if (last.temp_int != last_ti || last.temp_dec != last_td ||
                 last.humi_int != last_hi || last.humi_dec != last_hd)
@@ -370,13 +631,49 @@ static void vGuiTask(void *pvParameters)
             }
         }
         {
-            static uint16_t last_dist = 0xFFFFu;
-            static uint8_t last_dist_valid = 0xFFu;
-            if (last.distance_cm != last_dist || last.distance_valid != last_dist_valid)
+            static uint16_t last_lux = 0xFFFFu;
+            static uint8_t  last_lux_valid = 0xFFu;
+            if (last.lux != last_lux || last.lux_valid != last_lux_valid)
             {
-                last_dist = last.distance_cm;
-                last_dist_valid = last.distance_valid;
-                gui_home_update_distance(last.distance_cm, last.distance_valid);
+                last_lux = last.lux;
+                last_lux_valid = last.lux_valid;
+                gui_home_update_lux(last.lux, last.lux_valid);
+            }
+        }
+        {
+            static uint16_t last_uv = 0xFFFFu;
+            static uint8_t  last_uv_valid = 0xFFu;
+            if (last.uv_x10 != last_uv || last.uv_valid != last_uv_valid)
+            {
+                last_uv = last.uv_x10;
+                last_uv_valid = last.uv_valid;
+                gui_home_update_uv(last.uv_x10, last.uv_valid);
+            }
+        }
+        {
+            static uint16_t last_tvoc = 0xFFFFu;
+            static uint16_t last_hcho = 0xFFFFu;
+            static uint16_t last_eco2 = 0xFFFFu;
+            static uint8_t  last_gas_valid = 0xFFu;
+            if (last.tvoc != last_tvoc || last.hcho != last_hcho ||
+                last.eco2 != last_eco2 || last.gas_valid != last_gas_valid)
+            {
+                last_tvoc = last.tvoc;
+                last_hcho = last.hcho;
+                last_eco2 = last.eco2;
+                last_gas_valid = last.gas_valid;
+                gui_home_update_gas(last.tvoc, last.hcho, last.eco2, last.gas_valid);
+            }
+        }
+
+        {
+            static uint32_t last_pa = 0u;
+            static uint8_t  last_pa_valid = 0xFFu;
+            if (last.press_pa != last_pa || last.press_valid != last_pa_valid)
+            {
+                last_pa = last.press_pa;
+                last_pa_valid = last.press_valid;
+                gui_home_update_press(last.press_pa, last.press_valid);
             }
         }
 
@@ -431,6 +728,7 @@ static void vWatchdogTask(void *pvParameters)
     (void)pvParameters;
     for (;;)
     {
+        probe_inc(PROBE_WDG);
         bsp_iwdg_refresh();
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
@@ -457,8 +755,31 @@ static const app_task_def_t s_task_table[] =
 
 static TaskHandle_t s_task_handles[sizeof(s_task_table) / sizeof(s_task_table[0])];
 
+/* 复位原因诊断：区分看门狗 / 掉电 / 软件复位，复位标志读后必须清零，
+ * 否则下次上电仍会显示上一次的原因 */
+static void log_reset_cause(void)
+{
+    uint32_t csr = RCC->CSR;
+    const char *cause;
+
+    if ((csr & RCC_CSR_IWDGRSTF) != 0u)       { cause = "IWDG watchdog"; }
+    else if ((csr & RCC_CSR_WWDGRSTF) != 0u)  { cause = "WWDG watchdog"; }
+    else if ((csr & RCC_CSR_SFTRSTF) != 0u)   { cause = "software"; }
+    else if ((csr & RCC_CSR_BORRSTF) != 0u)   { cause = "brownout"; }
+    else if ((csr & RCC_CSR_PORRSTF) != 0u)   { cause = "power-on"; }
+    else if ((csr & RCC_CSR_PINRSTF) != 0u)   { cause = "NRST pin"; }
+    else                                      { cause = "unknown"; }
+
+    log_printf("[RST] cause=%s (csr=0x%08lX)\r\n", cause, (unsigned long)csr);
+    __HAL_RCC_CLEAR_RESET_FLAGS();
+}
+
+
 void app_tasks_create(void)
 {
+    log_reset_cause();
+    probe_report();
+
     for (uint32_t i = 0; i < sizeof(s_task_table) / sizeof(s_task_table[0]); i++)
     {
         BaseType_t r = xTaskCreate(s_task_table[i].fn, s_task_table[i].name,

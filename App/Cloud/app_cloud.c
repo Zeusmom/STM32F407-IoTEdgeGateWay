@@ -14,11 +14,14 @@
   ******************************************************************************
   */
 #include "app_cloud.h"
+
+extern void probe_inc(uint32_t idx);
 #include "app_config.h"
 #include "bsp_esp8266.h"
 #include "bsp_uart.h"
 #include "app_msg.h"
 #include "app_pack.h"
+#include "app_time.h"
 #include "app_offline.h"
 #include "app_ota.h"
 #include "app_tasks.h"
@@ -36,6 +39,7 @@ typedef enum
 {
     ST_PROBE = 0,
     ST_WIFI,
+    ST_NTP,
     ST_TCP,
     ST_MQTT,
     ST_SUB,
@@ -459,6 +463,75 @@ static int cloud_wifi(void)
     return 0;
 }
 
+/* NTP 授时：临时 UDP 连 NTP 服务器，发 48B 请求收 48B 应答，
+ * 取 Transmit Timestamp（偏移 40，NTP 纪元）换算 UTC 秒写 RTC。
+ * 失败不阻断上云流程（下次重连自动重试），故无返回值。 */
+static void cloud_ntp_sync(void)
+{
+    static uint8_t req[48];               /* 全 0 + 首字节，static 免 memset */
+    uint8_t rsp[48];
+    char cmd[96];
+    uint32_t start, tx, epoch;
+    int got;
+
+    esp_flush();                          /* 清残留字节，避免 +IPD 计数错位 */
+
+    (void)snprintf(cmd, sizeof(cmd),
+                   "AT+CIPSTART=\"UDP\",\"%s\",%u\r\n", NTP_SERVER, (unsigned)NTP_PORT);
+    if (esp_cmd(cmd, "OK", 10000u) != 0)
+    {
+        log_printf("[NTP] udp connect failed (%s)\r\n", esp_last_line());
+        return;
+    }
+    esp_clear_link_lost();
+
+    req[0] = 0x1Bu;                       /* LI=0 VN=3 MODE=3(client) */
+    if (esp_tcp_send(req, 48) != 0)       /* CIPSEND 对 UDP 同样适用 */
+    {
+        log_printf("[NTP] tx failed\r\n");
+        goto close;
+    }
+
+    got = 0;
+    start = now_ms();
+    while (got < 48 && (now_ms() - start) < 3000u)
+    {
+        esp_process();
+        int n = esp_mqtt_read_buf(&rsp[got], 48 - got);
+        if (n > 0) got += n;
+        else vTaskDelay(1);
+    }
+    if (got < 48)
+    {
+        log_printf("[NTP] rx timeout (%d/48)\r\n", got);
+        goto close;
+    }
+
+    tx = ((uint32_t)rsp[40] << 24) | ((uint32_t)rsp[41] << 16) |
+         ((uint32_t)rsp[42] << 8)  | (uint32_t)rsp[43];
+    if (tx < 2208988800u + 1735689600u)   /* 早于 2025-01-01：模块未同步 */
+    {
+        log_printf("[NTP] bad tx timestamp\r\n");
+        goto close;
+    }
+    epoch = tx - 2208988800u;             /* NTP 纪元 -> Unix 纪元 */
+    if (app_time_set_beijing(epoch) == 0)
+    {
+        app_time_t t;
+        (void)app_time_get(&t);
+        log_printf("[NTP] synced %04u-%02u-%02u %02u:%02u:%02u\r\n",
+                   t.year, t.month, t.day, t.hour, t.min, t.sec);
+    }
+    else
+    {
+        log_printf("[NTP] rtc set failed\r\n");
+    }
+
+close:
+    (void)esp_cmd("AT+CIPCLOSE\r\n", "OK", 2000u);
+    esp_clear_link_lost();   /* 主动关闭的 CLOSED 不是掉线 */
+}
+
 static int cloud_tcp(void)
 {
     char cmd[96];
@@ -718,7 +791,8 @@ app_cloud_state_t app_cloud_get_state(void)
     switch (s_state)
     {
         case ST_PROBE:
-        case ST_WIFI:    return APP_CLOUD_WIFI;
+        case ST_WIFI:
+        case ST_NTP:   return APP_CLOUD_WIFI;
         case ST_TCP:
         case ST_MQTT:    return APP_CLOUD_TCP;
         case ST_SUB:     return APP_CLOUD_MQTT;
@@ -755,6 +829,7 @@ void vCloudTask(void *pvParameters)
 
     for (;;)
     {
+        probe_inc(9u);   /* cloud 任务探针（BKP9R） */
         /* 非在线状态也持续缓存最新采样，恢复后按 FIFO 补传 */
         if (s_state != ST_ONLINE)
         {
@@ -779,8 +854,13 @@ void vCloudTask(void *pvParameters)
                 break;
 
             case ST_WIFI:
-                if (cloud_wifi() == 0) s_state = ST_TCP;
+                if (cloud_wifi() == 0) s_state = ST_NTP;
                 else { s_fail_cnt++; cloud_backoff(); }
+                break;
+
+            case ST_NTP:
+                cloud_ntp_sync();         /* 失败也继续上云，下次重连再试 */
+                s_state = ST_TCP;
                 break;
 
             case ST_TCP:

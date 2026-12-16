@@ -11,6 +11,7 @@
   * ******************************************************************************
   */
 #include "bsp_esp8266.h"
+#include "bsp_tvoc301.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <string.h>
@@ -442,6 +443,12 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
         }
         (void)HAL_UART_Receive_IT(&huart6, &s_rx_byte, 1);
     }
+#if TVOC301_ENABLED
+    else if (huart->Instance == USART3)
+    {
+        tvoc301_rx_isr();          /* 气体模块：环形缓冲 + 拼帧 */
+    }
+#endif
 }
 
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
@@ -451,4 +458,10 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
         (void)HAL_UART_AbortReceive(huart);
         (void)HAL_UART_Receive_IT(&huart6, &s_rx_byte, 1);
     }
+#if TVOC301_ENABLED
+    else if (huart->Instance == USART3)
+    {
+        tvoc301_error_isr();
+    }
+#endif
 }

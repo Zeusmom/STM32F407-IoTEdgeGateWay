@@ -7,6 +7,7 @@
 #include "gui_home.h"
 #include "app_offline.h"
 #include "app_ota.h"
+#include "app_time.h"
 #include "bsp_gpio.h"
 #include "bsp_touch.h"
 #include "FreeRTOS.h"
@@ -32,12 +33,12 @@ enum
     PAGE_COUNT
 };
 
-/* 报警通道：温度 / 湿度 / 距离（本机无光照传感器） */
+/* 报警通道：温度 / 湿度 / 光照 */
 enum
 {
     ALARM_CH_TEMP = 0,
     ALARM_CH_HUMI,
-    ALARM_CH_DIST,
+    ALARM_CH_LUX,
     ALARM_CH_COUNT
 };
 
@@ -47,13 +48,14 @@ typedef struct
     int32_t hi;
 } alarm_limit_t;
 
-/* 浅色简约风（低亮度版）：灰底 + 灰白卡片 + 深蓝强调 */
+/* 浅色简约风（低亮度版）：灰底 + 灰白卡片 + 深蓝强调
+ * Step29：文字调色加深一档（MUTED/TEXT），弥补 14px 汉字笔画偏浅 */
 #define COL_BG           0xDCE2E9u
 #define COL_CARD         0xEFF2F6u
 #define COL_CARD_ACTIVE  0xCCD9ECu
 #define COL_BORDER       0xC3CCD7u
-#define COL_TEXT         0x1B2430u
-#define COL_MUTED        0x5A6673u
+#define COL_TEXT         0x141B24u
+#define COL_MUTED        0x3F4B58u
 #define COL_ACCENT       0x1B49C4u
 #define COL_ACCENT_DARK  0x143796u
 #define COL_ACCENT_ON    0xF7F9FCu
@@ -66,8 +68,13 @@ static lv_obj_t *s_top_cloud[PAGE_COUNT];
 /* 概览页 */
 static lv_obj_t *s_temp_val;
 static lv_obj_t *s_humi_val;
-static lv_obj_t *s_sens_dist;
-static lv_obj_t *s_dash_cache;
+static lv_obj_t *s_sens_lux;
+static lv_obj_t *s_sens_uv;
+static lv_obj_t *s_gas_tvoc;
+static lv_obj_t *s_gas_hcho;
+static lv_obj_t *s_gas_eco2;
+static lv_obj_t *s_press_val;
+static lv_obj_t *s_clock;
 
 /* 控制页 */
 static lv_obj_t *s_led_state;
@@ -84,18 +91,18 @@ static lv_obj_t *s_alarm_max_lbl;
 static lv_obj_t *s_alarm_cur;
 static lv_obj_t *s_alarm_state;
 
-static const char *const k_ch_name[ALARM_CH_COUNT] = { "温度", "湿度", "距离" };
-/* 阈值单位换算到读数值：温湿度按 0.1 单位比较，距离按 cm */
+static const char *const k_ch_name[ALARM_CH_COUNT] = { "温度", "湿度", "光照" };
+/* 阈值单位换算到读数值：温湿度按 0.1 单位比较，光照按 lx */
 static const int32_t k_ch_scale[ALARM_CH_COUNT] = { 10, 10, 1 };
-/* 滑块可设范围：DHT11 量程 0~50C / 0~100%RH，超声波 0~400cm */
+/* 滑块可设范围：AHT20 量程 -40~85C / 0~100%RH，BH1750 上限取 2000 lx */
 static const int32_t k_ch_min[ALARM_CH_COUNT] = { 0, 0, 0 };
-static const int32_t k_ch_max[ALARM_CH_COUNT] = { 60, 100, 400 };
+static const int32_t k_ch_max[ALARM_CH_COUNT] = { 60, 100, 2000 };
 
 /* 默认阈值放宽，避免常温常湿下误报；用户可在报警页收窄 */
 static alarm_limit_t s_limits[ALARM_CH_COUNT] = {
     { 0, 50 },      /* 温度 0~50 C */
     { 0, 100 },     /* 湿度 0~100 %RH */
-    { 0, 400 },     /* 距离 0~400 cm */
+    { 0, 2000 },    /* 光照 0~2000 lx */
 };
 static int32_t s_cur_val[ALARM_CH_COUNT];      /* 当前读数（温湿度为 0.1 单位） */
 static uint8_t s_cur_ok[ALARM_CH_COUNT];       /* 1=读数有效 */
@@ -332,22 +339,61 @@ static void page_home_create(void)
     lv_obj_t *scr = s_pages[PAGE_HOME];
     topbar(scr, "概览", PAGE_HOME);
 
-    lv_obj_t *tc = card_new(scr, 10, 42, 146, 70);
+    /* 内容区（y=42~204）纵向可滚动：第 1 行温湿度、第 2 行光照/UV、第 3 行气体，
+     * 共 214px 高于可视区 162px，向上拖动查看气体卡。导航栏固定在 y=204 不动。 */
+    lv_obj_t *con = lv_obj_create(scr);
+    lv_obj_set_pos(con, 0, 42);
+    lv_obj_set_size(con, 320, 162);
+    lv_obj_set_style_bg_opa(con, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(con, 0, 0);
+    lv_obj_set_style_pad_all(con, 0, 0);
+    lv_obj_set_scroll_dir(con, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(con, LV_SCROLLBAR_MODE_ACTIVE);
+
+    lv_obj_t *tc = card_new(con, 10, 0, 146, 70);
     (void)label_new(tc, "温度", FONT_S, COL_MUTED, 10, 8);
     s_temp_val = label_new(tc, "--.-", FONT_L, COL_TEXT, 10, 30);
     (void)label_new(tc, "C", FONT_S, COL_MUTED, 118, 38);
 
-    lv_obj_t *hc = card_new(scr, 164, 42, 146, 70);
+    lv_obj_t *hc = card_new(con, 164, 0, 146, 70);
     (void)label_new(hc, "湿度", FONT_S, COL_MUTED, 10, 8);
     s_humi_val = label_new(hc, "--.-", FONT_L, COL_TEXT, 10, 30);
     (void)label_new(hc, "%", FONT_S, COL_MUTED, 118, 38);
 
-    lv_obj_t *dc = card_new(scr, 10, 120, 300, 64);
-    (void)label_new(dc, "距离", FONT_S, COL_MUTED, 12, 8);
-    s_sens_dist = label_new(dc, "---", FONT_L, COL_TEXT, 12, 30);
-    (void)label_new(dc, "cm", FONT_S, COL_MUTED, 88, 38);
-    s_dash_cache = label_new(dc, "缓存 0", FONT_S,
-                             COL_MUTED, 176, 34);
+    lv_obj_t *lc = card_new(con, 10, 78, 146, 64);
+    (void)label_new(lc, "光照", FONT_S, COL_MUTED, 10, 8);
+    s_sens_lux = label_new(lc, "---", FONT_L, COL_TEXT, 10, 30);
+    (void)label_new(lc, "lx", FONT_S, COL_MUTED, 96, 38);
+
+    lv_obj_t *uc = card_new(con, 164, 78, 146, 64);
+    (void)label_new(uc, "UV", FONT_S, COL_MUTED, 10, 8);
+    s_sens_uv = label_new(uc, "-.-", FONT_L, COL_TEXT, 10, 30);
+
+    /* 第 3 行：TVOC-301（拉丁字母走 Montserrat fallback，无需重做汉字子集） */
+    lv_obj_t *gc1 = card_new(con, 10, 150, 94, 64);
+    (void)label_new(gc1, "TVOC", FONT_S, COL_MUTED, 8, 4);
+    s_gas_tvoc = label_new(gc1, "---", FONT_L, COL_TEXT, 8, 20);
+    (void)label_new(gc1, "ug/m3", FONT_S, COL_MUTED, 8, 44);
+
+    lv_obj_t *gc2 = card_new(con, 112, 150, 94, 64);
+    (void)label_new(gc2, "HCHO", FONT_S, COL_MUTED, 8, 4);
+    s_gas_hcho = label_new(gc2, "---", FONT_L, COL_TEXT, 8, 20);
+    (void)label_new(gc2, "ug/m3", FONT_S, COL_MUTED, 8, 44);
+
+    lv_obj_t *gc3 = card_new(con, 214, 150, 96, 64);
+    (void)label_new(gc3, "eCO2", FONT_S, COL_MUTED, 8, 4);
+    s_gas_eco2 = label_new(gc3, "---", FONT_L, COL_TEXT, 8, 20);
+    (void)label_new(gc3, "ppm", FONT_S, COL_MUTED, 8, 44);
+
+    /* 第 4 行：气压（BMP280） */
+    lv_obj_t *pc = card_new(con, 10, 222, 300, 64);
+    (void)label_new(pc, "PRESS", FONT_S, COL_MUTED, 10, 6);
+    s_press_val = label_new(pc, "----.-", FONT_L, COL_TEXT, 10, 26);
+    (void)label_new(pc, "hPa", FONT_S, COL_MUTED, 130, 34);
+
+    /* 顶栏正中时钟：NTP 授时后走字，未授时显示占位 */
+    s_clock = label_new(scr, "-- --:--:--", FONT_S, COL_TEXT, 0, 0);
+    lv_obj_align(s_clock, LV_ALIGN_TOP_MID, 0, 10);
 
     nav_create(scr, PAGE_HOME);
 }
@@ -407,7 +453,7 @@ static void alarm_refresh_limits(void)
         return;
     }
     int ch = s_ch_sel;
-    const char *unit = (ch == ALARM_CH_DIST) ? "cm" :
+    const char *unit = (ch == ALARM_CH_LUX) ? "lx" :
                        ((ch == ALARM_CH_TEMP) ? "C" : "%RH");
 
     lv_label_set_text_fmt(s_alarm_min_lbl, "下限  %d %s",
@@ -429,9 +475,9 @@ static void alarm_refresh_status(void)
     {
         lv_label_set_text(s_alarm_cur, "无数据");
     }
-    else if (ch == ALARM_CH_DIST)
+    else if (ch == ALARM_CH_LUX)
     {
-        lv_label_set_text_fmt(s_alarm_cur, "%d cm",
+        lv_label_set_text_fmt(s_alarm_cur, "%d lx",
                               (int)(s_cur_val[ch] / k_ch_scale[ch]));
     }
     else
@@ -737,14 +783,27 @@ static void update_system(void)
                    (unsigned long)(sec % 60u));
     lv_label_set_text(s_sys_up, buf);
 
+    /* 主页时钟：RTC 已授时走字，未授时显示占位 */
+    {
+        app_time_t at;
+        if (app_time_get(&at))
+        {
+            (void)snprintf(buf, sizeof(buf), "%02u-%02u %02u:%02u:%02u",
+                           (unsigned)at.month, (unsigned)at.day,
+                           (unsigned)at.hour, (unsigned)at.min, (unsigned)at.sec);
+            lv_label_set_text(s_clock, buf);
+        }
+        else
+        {
+            lv_label_set_text(s_clock, "-- --:--:--");
+        }
+    }
+
     uint32_t pending = offline_cache_count();
     uint32_t dropped = offline_cache_dropped();
     (void)snprintf(buf, sizeof(buf), "%lu / %lu",
                    (unsigned long)pending, (unsigned long)dropped);
     lv_label_set_text(s_sys_cache, buf);
-
-    (void)snprintf(buf, sizeof(buf), "缓存 %lu", (unsigned long)pending);
-    lv_label_set_text(s_dash_cache, buf);
 
     (void)snprintf(buf, sizeof(buf), "%lu 待传", (unsigned long)pending);
     lv_label_set_text(s_cloud_pending, buf);
@@ -924,24 +983,95 @@ void gui_home_update_sensor(int t_int, int t_dec, int h_int, int h_dec)
     s_cur_ok[ALARM_CH_HUMI] = 1u;
 }
 
-void gui_home_update_distance(uint16_t dist_cm, uint8_t valid)
+void gui_home_update_lux(uint16_t lux, uint8_t valid)
 {
-    if (s_sens_dist != NULL)
+    if (s_sens_lux != NULL)
     {
         if (valid)
         {
-            lv_label_set_text_fmt(s_sens_dist, "%u", (unsigned)dist_cm);
+            lv_label_set_text_fmt(s_sens_lux, "%u", (unsigned)lux);
         }
         else
         {
-            lv_label_set_text(s_sens_dist, "---");
+            lv_label_set_text(s_sens_lux, "---");
         }
     }
 
-    s_cur_ok[ALARM_CH_DIST] = valid ? 1u : 0u;
+    s_cur_ok[ALARM_CH_LUX] = valid ? 1u : 0u;
     if (valid)
     {
-        s_cur_val[ALARM_CH_DIST] = (int32_t)dist_cm;
+        s_cur_val[ALARM_CH_LUX] = (int32_t)lux;
+    }
+}
+
+void gui_home_update_uv(uint16_t uv_x10, uint8_t valid)
+{
+    if (s_sens_uv != NULL)
+    {
+        if (valid)
+        {
+            lv_label_set_text_fmt(s_sens_uv, "%u.%u",
+                                  (unsigned)(uv_x10 / 10u), (unsigned)(uv_x10 % 10u));
+        }
+        else
+        {
+            lv_label_set_text(s_sens_uv, "-.-");
+        }
+    }
+}
+
+void gui_home_update_gas(uint16_t tvoc, uint16_t hcho, uint16_t eco2, uint8_t valid)
+{
+    if (s_gas_tvoc != NULL)
+    {
+        if (valid)
+        {
+            lv_label_set_text_fmt(s_gas_tvoc, "%u", (unsigned)tvoc);
+        }
+        else
+        {
+            lv_label_set_text(s_gas_tvoc, "---");
+        }
+    }
+    if (s_gas_hcho != NULL)
+    {
+        if (valid)
+        {
+            lv_label_set_text_fmt(s_gas_hcho, "%u", (unsigned)hcho);
+        }
+        else
+        {
+            lv_label_set_text(s_gas_hcho, "---");
+        }
+    }
+    if (s_gas_eco2 != NULL)
+    {
+        if (valid)
+        {
+            lv_label_set_text_fmt(s_gas_eco2, "%u", (unsigned)eco2);
+        }
+        else
+        {
+            lv_label_set_text(s_gas_eco2, "---");
+        }
+    }
+}
+
+void gui_home_update_press(uint32_t press_pa, uint8_t valid)
+{
+    if (s_press_val != NULL)
+    {
+        if (valid)
+        {
+            uint32_t hpa_x10 = press_pa / 10u;      /* 101320Pa → 10132 */
+            lv_label_set_text_fmt(s_press_val, "%lu.%lu",
+                                  (unsigned long)(hpa_x10 / 10u),
+                                  (unsigned long)(hpa_x10 % 10u));
+        }
+        else
+        {
+            lv_label_set_text(s_press_val, "----.-");
+        }
     }
 }
 

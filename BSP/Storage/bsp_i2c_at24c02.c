@@ -31,8 +31,16 @@ static void i2c_delay(void)   /* 半位周期 ≈5us → 100kHz */
 {
     uint32_t start = DWT->CYCCNT;
     uint32_t cyc = SystemCoreClock / 200000u;   /* 5us */
+    uint32_t guard = 0u;
+
+    /* CYCCNT 未使能时计数恒为 0，(0 - 0) < cyc 永远成立 → 死循环。
+     * 加 guard 兜底：即便 DWT 被意外关闭，延时也一定会结束。 */
     while ((DWT->CYCCNT - start) < cyc)
     {
+        if (++guard > 100000u)
+        {
+            break;
+        }
     }
 }
 
@@ -125,6 +133,8 @@ uint8_t at24c02_init(void)
 
 uint8_t at24c02_read(uint8_t addr, uint8_t *buf, uint16_t len)
 {
+    at24_dwt_enable();   /* 惰性使能：不依赖上层是否调过 at24c02_init() */
+
     if (buf == NULL || len == 0)
     {
         return AT24C02_ERR_PARAM;
@@ -161,6 +171,8 @@ uint8_t at24c02_read(uint8_t addr, uint8_t *buf, uint16_t len)
 
 uint8_t at24c02_write(uint8_t addr, const uint8_t *buf, uint16_t len)
 {
+    at24_dwt_enable();   /* 惰性使能：不依赖上层是否调过 at24c02_init() */
+
     if (buf == NULL || len == 0)
     {
         return AT24C02_ERR_PARAM;
