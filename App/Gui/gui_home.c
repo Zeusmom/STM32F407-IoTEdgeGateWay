@@ -70,9 +70,6 @@ static lv_obj_t *s_temp_val;
 static lv_obj_t *s_humi_val;
 static lv_obj_t *s_sens_lux;
 static lv_obj_t *s_sens_uv;
-static lv_obj_t *s_gas_tvoc;
-static lv_obj_t *s_gas_hcho;
-static lv_obj_t *s_gas_eco2;
 static lv_obj_t *s_press_val;
 static lv_obj_t *s_clock;
 
@@ -339,8 +336,8 @@ static void page_home_create(void)
     lv_obj_t *scr = s_pages[PAGE_HOME];
     topbar(scr, "概览", PAGE_HOME);
 
-    /* 内容区（y=42~204）纵向可滚动：第 1 行温湿度、第 2 行光照/UV、第 3 行气体，
-     * 共 214px 高于可视区 162px，向上拖动查看气体卡。导航栏固定在 y=204 不动。 */
+    /* 内容区（y=42~204）纵向可滚动：第 1 行温湿度、第 2 行光照/UV、第 3 行气压，
+     * 共 214px 高于可视区 162px，向上拖动查看气压卡。导航栏固定在 y=204 不动。 */
     lv_obj_t *con = lv_obj_create(scr);
     lv_obj_set_pos(con, 0, 42);
     lv_obj_set_size(con, 320, 162);
@@ -369,24 +366,8 @@ static void page_home_create(void)
     (void)label_new(uc, "UV", FONT_S, COL_MUTED, 10, 8);
     s_sens_uv = label_new(uc, "-.-", FONT_L, COL_TEXT, 10, 30);
 
-    /* 第 3 行：TVOC-301（拉丁字母走 Montserrat fallback，无需重做汉字子集） */
-    lv_obj_t *gc1 = card_new(con, 10, 150, 94, 64);
-    (void)label_new(gc1, "TVOC", FONT_S, COL_MUTED, 8, 4);
-    s_gas_tvoc = label_new(gc1, "---", FONT_L, COL_TEXT, 8, 20);
-    (void)label_new(gc1, "ug/m3", FONT_S, COL_MUTED, 8, 44);
-
-    lv_obj_t *gc2 = card_new(con, 112, 150, 94, 64);
-    (void)label_new(gc2, "HCHO", FONT_S, COL_MUTED, 8, 4);
-    s_gas_hcho = label_new(gc2, "---", FONT_L, COL_TEXT, 8, 20);
-    (void)label_new(gc2, "ug/m3", FONT_S, COL_MUTED, 8, 44);
-
-    lv_obj_t *gc3 = card_new(con, 214, 150, 96, 64);
-    (void)label_new(gc3, "eCO2", FONT_S, COL_MUTED, 8, 4);
-    s_gas_eco2 = label_new(gc3, "---", FONT_L, COL_TEXT, 8, 20);
-    (void)label_new(gc3, "ppm", FONT_S, COL_MUTED, 8, 44);
-
-    /* 第 4 行：气压（BMP280） */
-    lv_obj_t *pc = card_new(con, 10, 222, 300, 64);
+    /* 第 3 行：气压（BMP280） */
+    lv_obj_t *pc = card_new(con, 10, 150, 300, 64);
     (void)label_new(pc, "PRESS", FONT_S, COL_MUTED, 10, 6);
     s_press_val = label_new(pc, "----.-", FONT_L, COL_TEXT, 10, 26);
     (void)label_new(pc, "hPa", FONT_S, COL_MUTED, 130, 34);
@@ -1016,43 +997,6 @@ void gui_home_update_uv(uint16_t uv_x10, uint8_t valid)
         else
         {
             lv_label_set_text(s_sens_uv, "-.-");
-        }
-    }
-}
-
-void gui_home_update_gas(uint16_t tvoc, uint16_t hcho, uint16_t eco2, uint8_t valid)
-{
-    if (s_gas_tvoc != NULL)
-    {
-        if (valid)
-        {
-            lv_label_set_text_fmt(s_gas_tvoc, "%u", (unsigned)tvoc);
-        }
-        else
-        {
-            lv_label_set_text(s_gas_tvoc, "---");
-        }
-    }
-    if (s_gas_hcho != NULL)
-    {
-        if (valid)
-        {
-            lv_label_set_text_fmt(s_gas_hcho, "%u", (unsigned)hcho);
-        }
-        else
-        {
-            lv_label_set_text(s_gas_hcho, "---");
-        }
-    }
-    if (s_gas_eco2 != NULL)
-    {
-        if (valid)
-        {
-            lv_label_set_text_fmt(s_gas_eco2, "%u", (unsigned)eco2);
-        }
-        else
-        {
-            lv_label_set_text(s_gas_eco2, "---");
         }
     }
 }

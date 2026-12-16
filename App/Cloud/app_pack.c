@@ -104,23 +104,6 @@ int app_pack_sensor_json(const sensor_msg_t *msg, char *out, uint32_t out_size)
         cJSON_AddStringToObject(params, "press", "null");
     }
 
-    /* 气体三合一（TVOC-301，USART3 异步广播）：无有效帧时 null */
-    if (msg->gas_valid)
-    {
-        snprintf(val, sizeof(val), "%u", (unsigned)msg->tvoc);
-        cJSON_AddStringToObject(params, "tvoc", val);
-        snprintf(val, sizeof(val), "%u", (unsigned)msg->hcho);
-        cJSON_AddStringToObject(params, "hcho", val);
-        snprintf(val, sizeof(val), "%u", (unsigned)msg->eco2);
-        cJSON_AddStringToObject(params, "eco2", val);
-    }
-    else
-    {
-        cJSON_AddStringToObject(params, "tvoc", "null");
-        cJSON_AddStringToObject(params, "hcho", "null");
-        cJSON_AddStringToObject(params, "eco2", "null");
-    }
-
     /* 打印成紧凑文本，拷到调用方缓冲后立即释放（不在 FreeRTOS 堆滞留） */
     char *printed = cJSON_PrintUnformatted(root);
     int len = -1;

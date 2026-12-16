@@ -35,10 +35,6 @@ typedef struct
     uint8_t  lux_valid;  /* 1=本次读取成功，0=I2C 失败/未接模块 */
     uint16_t uv_x10;     /* UV 指数 ×10（32 表示 3.2，GUVA-S12SD） */
     uint8_t  uv_valid;   /* 1=本次采样成功，0=ADC 失败 */
-    uint16_t tvoc;       /* TVOC 浓度，µg/m³（TVOC-301，USART3 异步广播） */
-    uint16_t hcho;       /* 甲醛浓度，µg/m³ */
-    uint16_t eco2;       /* 等效 CO₂，ppm */
-    uint8_t  gas_valid;  /* 1=最近 5s 内收到过有效帧，0=无数据/模块离线 */
     uint32_t press_pa;   /* 气压，单位 Pa（BMP280，典型 30000~110000） */
     uint8_t  press_valid;/* 1=本次读取成功，0=I2C 失败/未接模块 */
 } sensor_msg_t;

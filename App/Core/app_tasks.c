@@ -11,7 +11,6 @@
 #include "bsp_uart.h"
 #include "bsp_bh1750.h"
 #include "bsp_guva_s12sd.h"
-#include "bsp_tvoc301.h"
 #include "bsp_aht20.h"
 #include "bsp_bmp280.h"
 #include "bsp_i2c_scan.h"
@@ -110,7 +109,6 @@ static void probe_report(void)         { }
 #define SENSOR_EN_GUVA       1
 #define SENSOR_EN_AHT20      1
 #define SENSOR_EN_BMP280     1
-#define SENSOR_EN_TVOC301    0
 
 /* 上电存储自检（W25Q128 擦写读 + AT24C02 写读）。纯诊断用途，置 0 可跳过 */
 #define STORAGE_SELFTEST_EN  1
@@ -272,12 +270,6 @@ static void vSensorTask(void *pvParameters)
         log_printf("[BH1750] init failed, check PB6/PB7 wiring\r\n");
     }
 #endif
-#if SENSOR_EN_TVOC301
-    if (tvoc301_init() != 0)
-    {
-        log_printf("[TVOC] uart init failed\r\n");
-    }
-#endif
 #if SENSOR_EN_AHT20
     if (aht20_init() != 0)
     {
@@ -352,29 +344,6 @@ static void vSensorTask(void *pvParameters)
 #endif
 #if SENSOR_EN_GUVA
         msg.uv_valid  = (uint8_t)(guva_read(&msg.uv_x10, &uv_mv) == 0);
-#endif
-
-#if SENSOR_EN_TVOC301
-        /* 气体三合一：模组周期广播，主循环只取"最新缓存帧"（0 等待）。
-         * 超过 5s 没有新帧即判为离线，避免掉线后一直显示陈旧数值。 */
-        {
-            static tvoc301_data_t s_gas;
-            static uint32_t       s_gas_tick;
-            tvoc301_data_t fresh;
-
-            if (tvoc301_read(&fresh))
-            {
-                s_gas      = fresh;
-                s_gas_tick = fresh.tick_ms;
-            }
-            if ((s_gas_tick != 0u) && ((HAL_GetTick() - s_gas_tick) < 5000u))
-            {
-                msg.tvoc      = s_gas.tvoc;
-                msg.hcho      = s_gas.hcho;
-                msg.eco2      = s_gas.eco2;
-                msg.gas_valid = 1u;
-            }
-        }
 #endif
 
         /* 温湿度：AHT20 为唯一数据源（DHT11 已移除）。
@@ -456,38 +425,6 @@ static void vSensorTask(void *pvParameters)
             }
 #endif
         }
-
-#if SENSOR_EN_TVOC301
-        /* 气体三合一：数值变化才打印（模组约 1s 一帧，2s 一拍无需逐帧刷屏） */
-        {
-            static uint16_t last_tvoc = 0xFFFFu;
-            static uint16_t last_hcho = 0xFFFFu;
-            static uint16_t last_eco2 = 0xFFFFu;
-            static uint8_t  last_gas_ok = 0xFFu;
-            if ((msg.gas_valid != last_gas_ok) ||
-                (msg.gas_valid && (msg.tvoc != last_tvoc ||
-                                   msg.hcho != last_hcho ||
-                                   msg.eco2 != last_eco2)))
-            {
-                last_gas_ok = msg.gas_valid;
-                if (msg.gas_valid)
-                {
-                    last_tvoc = msg.tvoc;
-                    last_hcho = msg.hcho;
-                    last_eco2 = msg.eco2;
-                    log_printf("[TVOC] tvoc=%u ug/m3, hcho=%u ug/m3, eco2=%u ppm\r\n",
-                               (unsigned)msg.tvoc, (unsigned)msg.hcho,
-                               (unsigned)msg.eco2);
-                }
-                else
-                {
-                    log_printf("[TVOC] no frame, check PB10/PB11 wiring (ok=%lu err=%lu)\r\n",
-                               (unsigned long)tvoc301_ok_cnt(),
-                               (unsigned long)tvoc301_err_cnt());
-                }
-            }
-        }
-#endif
 
         /* 温湿度（AHT20）/ 气压（BMP280）：数值变化才打印 */
         {
@@ -650,22 +587,6 @@ static void vGuiTask(void *pvParameters)
                 gui_home_update_uv(last.uv_x10, last.uv_valid);
             }
         }
-        {
-            static uint16_t last_tvoc = 0xFFFFu;
-            static uint16_t last_hcho = 0xFFFFu;
-            static uint16_t last_eco2 = 0xFFFFu;
-            static uint8_t  last_gas_valid = 0xFFu;
-            if (last.tvoc != last_tvoc || last.hcho != last_hcho ||
-                last.eco2 != last_eco2 || last.gas_valid != last_gas_valid)
-            {
-                last_tvoc = last.tvoc;
-                last_hcho = last.hcho;
-                last_eco2 = last.eco2;
-                last_gas_valid = last.gas_valid;
-                gui_home_update_gas(last.tvoc, last.hcho, last.eco2, last.gas_valid);
-            }
-        }
-
         {
             static uint32_t last_pa = 0u;
             static uint8_t  last_pa_valid = 0xFFu;

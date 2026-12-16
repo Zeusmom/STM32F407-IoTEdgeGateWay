@@ -19,8 +19,6 @@ void gui_home_process(void);       /* GUI 任务循环调用：处理翻页与�
 void gui_home_update_sensor(int t_int, int t_dec, int h_int, int h_dec);  /* 温湿度 */
 void gui_home_update_lux(unsigned short lux, unsigned char valid);   /* 光照强度 lx */
 void gui_home_update_uv(unsigned short uv_x10, unsigned char valid); /* UV 指数 ×10 */
-void gui_home_update_gas(unsigned short tvoc, unsigned short hcho,
-                         unsigned short eco2, unsigned char valid);  /* 气体三合一 */
 void gui_home_update_press(uint32_t press_pa, unsigned char valid); /* 气压 Pa */
 void gui_home_update_cloud(app_cloud_state_t st, const char *host);       /* 上云状态刷新 */
 
