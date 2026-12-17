@@ -113,6 +113,12 @@ static void probe_report(void)         { }
 #define SENSOR_EN_BMP280     1
 #define SENSOR_EN_RS485      1   /* KTH2-R Modbus RTU（USART2 + PG6 方向控制） */
 
+/* ====================== 采样节拍（Step35 提速） ========================== */
+/* AHT20 转换固定 80ms，是单拍硬下限；其它通道塞进该窗口后单拍约 85ms。
+ * 500ms 周期留足余量（RS485 连续超时重试最坏 ~450ms 仍在周期内）。 */
+#define SENSOR_PERIOD_MS     500u
+#define AHT20_CONV_MS        80u
+
 /* 上电存储自检（W25Q128 擦写读 + AT24C02 写读）。纯诊断用途，置 0 可跳过 */
 #define STORAGE_SELFTEST_EN  1
 
@@ -331,6 +337,7 @@ static void vSensorTask(void *pvParameters)
     for (;;)
     {
         probe_inc(PROBE_SENSOR);
+        uint32_t t_cycle_ms = (uint32_t)xTaskGetTickCount();
 #if SENSOR_SIMULATE
         memset(&msg, 0, sizeof(msg));
         msg.seq     = ++s_sensor_seq;
@@ -342,11 +349,14 @@ static void vSensorTask(void *pvParameters)
         msg.tick_ms = (uint32_t)xTaskGetTickCount();
 #endif
 
-        /* 光照 + UV：同拍采集，各自独立判有效，互不影响 */
+        /* 采集顺序（Step35）：先触发 AHT20，把 80ms 转换窗口用来采其它通道，
+         * 窗口末尾再读 AHT20 结果，单拍从 ~105ms 降到 ~85ms。 */
         uint16_t uv_mv = 0u;
         int      aht_ret = -1;
+        uint32_t t_aht_ms = 0u;
 #if SENSOR_EN_AHT20
-        aht_ret = aht20_trigger();                     /* 先触发，80ms 后再取结果 */
+        aht_ret  = aht20_trigger();                    /* 先触发，稍后取结果 */
+        t_aht_ms = (uint32_t)xTaskGetTickCount();
 #endif
 #if SENSOR_EN_BH1750
         msg.lux_valid = (uint8_t)(bh1750_read(&msg.lux) == 0);
@@ -354,24 +364,6 @@ static void vSensorTask(void *pvParameters)
 #if SENSOR_EN_GUVA
         msg.uv_valid  = (uint8_t)(guva_read(&msg.uv_x10, &uv_mv) == 0);
 #endif
-
-        /* 温湿度：AHT20 为唯一数据源（DHT11 已移除）。
-         * 先触发，处理完其它传感器后再取结果，80ms 等待用 vTaskDelay 让出 CPU。
-         * CRC8 校验通过（aht_ret==0）才置 valid；失败则本拍温湿度为无效 */
-        int16_t  aht_t = 0;
-        uint16_t aht_h = 0;
-        if (aht_ret == 0)
-        {
-            vTaskDelay(pdMS_TO_TICKS(80));
-            aht_ret = aht20_read(&aht_t, &aht_h);
-        }        if (aht_ret == 0)
-        {
-            msg.valid    = 1u;
-            msg.temp_int = (int16_t)(aht_t / 10);
-            msg.temp_dec = (uint8_t)((aht_t % 10 < 0) ? -(aht_t % 10) : (aht_t % 10));
-            msg.humi_int = (int16_t)(aht_h / 10);
-            msg.humi_dec = (uint8_t)(aht_h % 10);
-        }
 
         /* 气压：Normal 模式，读取零等待 */
         int16_t  bmp_t = 0;
@@ -448,6 +440,28 @@ static void vSensorTask(void *pvParameters)
         }
 #endif
 
+        /* 温湿度：AHT20 为唯一数据源。此处只补足 80ms 转换窗口的剩余时间，
+         * CRC8 校验通过（aht_ret==0）才置 valid；失败则本拍温湿度无效 */
+        int16_t  aht_t = 0;
+        uint16_t aht_h = 0;
+        if (aht_ret == 0)
+        {
+            uint32_t elapsed_ms = (uint32_t)((xTaskGetTickCount() - t_aht_ms) * portTICK_PERIOD_MS);
+            if (elapsed_ms < AHT20_CONV_MS)
+            {
+                vTaskDelay(pdMS_TO_TICKS(AHT20_CONV_MS - elapsed_ms));
+            }
+            aht_ret = aht20_read(&aht_t, &aht_h);
+        }
+        if (aht_ret == 0)
+        {
+            msg.valid    = 1u;
+            msg.temp_int = (int16_t)(aht_t / 10);
+            msg.temp_dec = (uint8_t)((aht_t % 10 < 0) ? -(aht_t % 10) : (aht_t % 10));
+            msg.humi_int = (int16_t)(aht_h / 10);
+            msg.humi_dec = (uint8_t)(aht_h % 10);
+        }
+
         /* 发布最新快照：gui/net 各自独立跟踪序号取数（互不抢消息） */
         app_sensor_publish(&msg);
 
@@ -455,7 +469,12 @@ static void vSensorTask(void *pvParameters)
         int jlen = app_pack_sensor_json(&msg, json, sizeof(json));
         if (jlen > 0 && app_pack_validate(json) == 0)
         {
-            log_printf("[PACK] %s\r\n", json);
+            /* 500ms 节拍下不再每拍打印，改为每 10 拍一条（5s）；失败始终打印 */
+            static uint32_t pack_cnt = 0u;
+            if ((++pack_cnt % 10u) == 0u)
+            {
+                log_printf("[PACK] %s\r\n", json);
+            }
         }
         else
         {
@@ -556,7 +575,19 @@ static void vSensorTask(void *pvParameters)
 #endif
         }
 
-        vTaskDelay(pdMS_TO_TICKS(2000));
+        /* 周期统计 + 按固定节拍补足等待：period - 本拍耗时（最坏情况保底 1 tick） */
+        {
+            uint32_t cycle_ms = (uint32_t)((xTaskGetTickCount() - t_cycle_ms) * portTICK_PERIOD_MS);
+            static uint32_t cycle_cnt = 0u;
+
+            if ((++cycle_cnt % 10u) == 0u)
+            {
+                log_printf("[SENSOR] cycle=%lu ms (period=%u ms)\r\n",
+                           (unsigned long)cycle_ms, (unsigned)SENSOR_PERIOD_MS);
+            }
+            vTaskDelay(pdMS_TO_TICKS((cycle_ms < SENSOR_PERIOD_MS)
+                                     ? (SENSOR_PERIOD_MS - cycle_ms) : 1u));
+        }
     }
 }
 
