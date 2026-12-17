@@ -27,7 +27,7 @@ extern UART_HandleTypeDef huart2;
 #define RS485_TC_TIMEOUT_MS 10u
 
 /* 调试期打印原始收发帧（0=关闭，避免上线后刷屏） */
-#define RS485_LOG_RAW       1
+#define RS485_LOG_RAW       0
 
 static uint8_t           s_rx_buf[RS485_RX_BUF_SIZE];
 static volatile uint16_t s_rx_len;
