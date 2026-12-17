@@ -1,33 +1,36 @@
 # STM32F407 IoT Edge Gateway
 
-基于 **STM32F407ZGT6 开发板** 的物联网边缘网关固件。项目使用 FreeRTOS 组织任务，通过 ESP8266 连接巴法云 MQTT，支持传感器采集、LVGL 仪表盘、断网数据缓存、独立 Bootloader 和 OTA 升级。
+基于 **STM32F407ZGT6 开发板** 的物联网边缘网关固件。项目使用 FreeRTOS 组织采集、界面、上云与喂狗任务，板载 I2C2 传感器组 + RS485 工业温湿度变送器（Modbus RTU 主站），通过 ESP8266 接入巴法云 MQTT，提供 LVGL 仪表盘、本地网页仪表盘、断网数据缓存、独立看门狗和带 CRC32 校验的 OTA 升级。
 
 ## 主要功能
 
-- **温湿度采集**：DHT11，PD3 单总线。
-- **超声波测距**：HC-SR04，TIM2_CH3 双边沿输入捕获，支持无回波超时恢复。
-- **云端通信**：ESP8266 AT 指令、USART6、MQTT 3.1.1，支持周期上报和远程命令。
-- **本地仪表盘**：FSMC LCD、LVGL 8，包含概览、云端、系统和传感器四页。
+- **多传感器采集**：AHT20（温湿度）、BMP280（气压）、BH1750（光照）、GUVA-S12SD（紫外线），500ms 采样周期。
+- **RS485 工业变送器**：板载 MAX485 接 USART2，Modbus RTU 主站读取 KTH2-R（0x0300 温度 / 0x0301 湿度），PG6 控制收发方向，超时重试、失败上报 `null`。
+- **云端通信**：ESP8266 AT 指令、USART6、MQTT 3.1.1，巴法云基础主题上下行，支持周期上报和远程命令。
+- **本地仪表盘**：FSMC LCD、LVGL 8，包含概览、控制、报警、云端、系统五页，触摸与按键均可操作。
+- **网页仪表盘**：`tools/web` 提供 FastAPI + WebSocket 页面，支持本地 mosquitto 与巴法云两种模式，实时曲线与远程控制。
 - **断网续传**：W25Q128 尾部 4MB 环形缓存，掉电后可继续补传。
 - **OTA 升级**：独立 Bootloader、W25Q 固件暂存、CRC32 校验和掉电续搬。
 - **系统保护**：FreeRTOS 任务运行监控、IWDG 独立看门狗。
-- **本地控制**：按键控制 LED、蜂鸣器和 LCD 翻页。
 
 ## 硬件资源
 
 | 模块 | 接口/引脚 | 说明 |
 |---|---|---|
 | ESP8266 | USART6：PC6/PC7 | 115200 8N1，连接 2.4GHz WiFi |
-| DHT11 | PD3 | 数据脚需要合适的上拉 |
-| HC-SR04 TRIG | PB11 | GPIO 输出 |
-| HC-SR04 ECHO | PB10 | TIM2_CH3 输入捕获 |
+| AHT20 | I2C2：PB10/PB11，地址 0x38 | 板载温湿度 |
+| BMP280 | I2C2：PB10/PB11，地址 0x76/0x77 | 气压（Q24.8 定点补偿后转 Pa） |
+| BH1750 | I2C2：PB10/PB11，地址 0x23 | 光照强度 lx |
+| GUVA-S12SD | ADC1_IN14：PC4 | 紫外线指数 |
+| RS485 KTH2-R | USART2：PA2/PA3，DE=PG6，端子 P4 | P15 装 1-2、3-4 跳线；变送器需 7~30V 独立供电并与板子共地 |
 | W25Q128 | SPI1：PB3/PB4/PB5，CS=PG8 | 断网缓存和 OTA 暂存 |
 | AT24C02 | PB8/PB9 | 软件 I2C，保存触摸校准等参数 |
-| LCD | FSMC | 320×240，LVGL 四页界面 |
+| LCD | FSMC | 320×240，LVGL 五页界面 |
 | 调试串口 | USART1：PA9/PA10 | 115200 8N1 |
 | 程序烧录 | SWD：PA13/PA14 | ST-Link |
 
-**超声波电平注意：**如果 HC-SR04 使用 5V 供电，ECHO 必须先分压再连接 PB10，例如 `ECHO — 1kΩ — PB10 — 2kΩ — GND`。如果模块明确支持 3.3V 供电，可以使用 3.3V 并直连 ECHO。
+**RS485 接线注意：**变送器为四线制（VCC/GND/A/B），VCC 支持 7~30V；板载 MAX485 非隔离，变送器 GND 必须与开发板 GND 共地。若通信超时，先对调 A/B 两线，不同厂家丝印定义可能相反。
+
 
 ## 工程结构
 
@@ -42,7 +45,7 @@ IoTEdgeGateway/
 │  └─ Gui/              LVGL 页面
 ├─ BSP/
 │  ├─ System/           GPIO、UART、IWDG
-│  ├─ Sensors/          DHT11、超声波
+│  ├─ Sensors/          AHT20、BMP280、BH1750、GUVA-S12SD、RS485/KTH2-R
 │  ├─ Connectivity/     ESP8266
 │  ├─ Display/          LCD、触摸
 │  └─ Storage/          W25Q、AT24C02、外部 SRAM
@@ -51,7 +54,7 @@ IoTEdgeGateway/
 ├─ Drivers/             STM32 HAL 与 CMSIS
 ├─ FreeRTOS/            FreeRTOS 内核与移植层
 ├─ ThirdParty/          LVGL、cJSON
-├─ tools/               OTA 固件服务器
+├─ tools/               OTA 固件服务器、网页仪表盘（tools/web）
 ├─ build.bat            命令行编译（自动定位工具链，输出 build/）
 ├─ flash.bat            编译并通过 ST-LINK 烧录应用
 └─ flash_ota.ps1        PowerShell 一键编译与分区烧录脚本
@@ -129,15 +132,20 @@ powershell.exe -ExecutionPolicy Bypass -File Bootloader/build_boot.ps1
 
 ## MQTT 数据与命令
 
-设备向 `<TOPIC>/up` 发布数据，并订阅 `<TOPIC>` 接收命令。
+设备向基础主题 `<TOPIC>` 发布数据，并订阅同一主题接收命令。巴法云只路由控制台创建的基础主题，发到 `<TOPIC>/up` 的消息不会投递给任何订阅者，因此上下行统一使用基础主题。
 
-上行示例：
+上行示例（板载 AHT20 + RS485 外部探头）：
 
 ```json
-{"id":"12","params":{"temp":"26.0","humi":"55.0","dist":"45 cm"}}
+{"id":"12","params":{"temp":"8.7","humi":"51.7","lux":"2","uv":"0.1","press":"1017.4","temp_ext":"10.7","humi_ext":"41.7"}}
 ```
 
-传感器无效时使用 `null` 字符串，例如 `"dist":"null"`。下行示例：
+- `temp`/`humi`：板载 AHT20 温湿度（℃，%RH）
+- `temp_ext`/`humi_ext`：RS485 变送器 KTH2-R 温湿度（℃，%RH）
+- `lux`：BH1750 光照（lx）；`uv`：GUVA-S12SD 紫外线指数；`press`：BMP280 气压（hPa）
+- 任一通道采样失败时对应字段为字符串 `"null"`，不影响其它通道
+
+下行示例：
 
 ```json
 {"cmd":"led","value":1}
@@ -145,7 +153,18 @@ powershell.exe -ExecutionPolicy Bypass -File Bootloader/build_boot.ps1
 {"cmd":"interval","value":30}
 ```
 
-巴法云免费套餐存在上报频率限制，默认上报周期为 10 秒，可通过 `interval` 在 10～300 秒之间调整。
+巴法云免费套餐存在上报频率限制，默认上报周期为 10 秒，可通过 `interval` 在 10～300 秒之间调整。板内采样周期为 500ms，只影响 LCD 与报警响应，不影响云端上报节奏。
+
+## 网页仪表盘
+
+`tools/web` 提供本地网页仪表盘，同时兼容本地 mosquitto 与巴法云两种 broker，无需修改代码即可切换：
+
+```bat
+tools\web\start.bat          REM 本地 mosquitto 模式（自动拉起 broker）
+tools\web\start_bemfa.bat    REM 巴法云模式（脚本含私钥，已被 .gitignore 忽略）
+```
+
+浏览器打开 `http://127.0.0.1:8000`，页面通过 WebSocket 接收 MQTT 数据并展示实时曲线，支持 LED、蜂鸣器、上报周期控制下发。broker 参数通过环境变量 `MQTT_HOST` / `MQTT_PORT` / `MQTT_TOPIC` / `MQTT_CLIENT_ID` 配置。
 
 ## OTA 固件服务器
 
@@ -168,6 +187,7 @@ python tools/ota_server.py --host 192.168.1.100 --port 9000 --file build/IoTEdge
 ## 使用注意
 
 - ESP8266 只能连接 2.4GHz WiFi。
-- 超声波 5V 工作时必须处理 ECHO 电平。
-- DHT11 故障不会阻止超声波数据独立显示和上报。
+- RS485 使用前必须装 P15 的 1-2、3-4 跳线帽，P14（RS232 使能）保持断开。
+- KTH2-R 需要 7~30V 独立供电，且 GND 与开发板共地；A/B 无响应时先对调两线。
+- 任一传感器故障不会阻止其它通道独立显示和上报，对应字段自动变为 `null`。
 - 当前公开版本不包含本地过程记录、调试启动配置、RAM 调试链接脚本或任何真实网络凭据。
