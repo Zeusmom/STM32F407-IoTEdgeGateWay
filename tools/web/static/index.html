@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IoT 边缘网关 · 本地监控</title>
+<style>
+  :root {
+    --bg: #f5f6f7;
+    --surface: #ffffff;
+    --border: #e3e5e8;
+    --text: #1b1c1e;
+    --muted: #6b7280;
+    --brand: #0ab861;
+    --brand-soft: #e8f9f0;
+    --danger: #e8463a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.5 "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  }
+  .app { max-width: 960px; margin: 0 auto; padding: 16px; }
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; flex-wrap: wrap; margin-bottom: 16px;
+  }
+  h1 { font-size: 18px; font-weight: 600; margin: 0; }
+  .status { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #c4c7cc; }
+  .dot.on { background: var(--brand); }
+  .cards {
+    display: grid; gap: 12px; margin-bottom: 16px;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  }
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 10px; padding: 12px 14px;
+  }
+  .card .k { color: var(--muted); font-size: 12px; }
+  .card .v { font-size: 22px; font-weight: 600; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .card .v small { font-size: 12px; font-weight: 400; color: var(--muted); margin-left: 4px; }
+  .panel {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 10px; padding: 14px; margin-bottom: 16px;
+  }
+  .panel-head {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; flex-wrap: wrap; margin-bottom: 10px;
+  }
+  .panel-head .title { font-weight: 600; }
+  .group { display: flex; gap: 6px; flex-wrap: wrap; }
+  button {
+    font: inherit; color: var(--text); background: var(--surface);
+    border: 1px solid var(--border); border-radius: 8px;
+    padding: 6px 12px; cursor: pointer;
+  }
+  button:hover { border-color: #c9ccd1; }
+  button.active { border-color: var(--brand); background: var(--brand-soft); color: #04663a; font-weight: 600; }
+  .chart-wrap { position: relative; height: 240px; }
+  canvas { width: 100%; height: 100%; display: block; }
+  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .row + .row { margin-top: 10px; }
+  input[type="number"] {
+    font: inherit; width: 90px; padding: 6px 10px;
+    border: 1px solid var(--border); border-radius: 8px;
+  }
+  .hint { color: var(--muted); font-size: 12px; }
+  #feedback { min-height: 20px; color: var(--muted); font-size: 13px; }
+  #feedback.err { color: var(--danger); }
+  footer { color: var(--muted); font-size: 12px; text-align: center; padding: 8px 0 24px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>IoT 边缘网关 · 本地监控</h1>
+    <div class="status">
+      <span id="dot" class="dot"></span>
+      <span id="state">连接中…</span>
+    </div>
+  </header>
+
+  <section class="cards" id="cards"></section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <span class="title">数据趋势</span>
+      <div class="group" id="metric-btns"></div>
+      <div class="group" id="range-btns">
+        <button data-min="5" class="active">5 分钟</button>
+        <button data-min="60">1 小时</button>
+        <button data-min="0">全部</button>
+      </div>
+    </div>
+    <div class="chart-wrap"><canvas id="chart"></canvas></div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head"><span class="title">远程控制</span><span class="hint">命令经 MQTT 下发，设备无 ACK，看板子动作确认</span></div>
+    <div class="row">
+      <button id="led-on">LED 开</button>
+      <button id="led-off">LED 关</button>
+      <button id="beep">蜂鸣器响一声</button>
+    </div>
+    <div class="row">
+      <span class="hint">上报周期</span>
+      <input id="interval" type="number" min="10" max="300" step="10" value="10">
+      <span class="hint">秒（10~300）</span>
+      <button id="interval-apply">应用</button>
+    </div>
+    <div class="row"><span id="feedback"></span></div>
+  </section>
+
+  <footer>数据仅保存在本进程内存中，服务重启后清空。设备离线超过 30 秒会显示为离线。</footer>
+</div>
+
+<script>
+const METRICS = {
+  temp:  { label: "温度", unit: "℃" },
+  humi:  { label: "湿度", unit: "%RH" },
+  lux:   { label: "光照", unit: "lx" },
+  press: { label: "气压", unit: "hPa" },
+  uv:    { label: "UV",   unit: "指数" },
+};
+
+const state = { points: [], metric: "temp", rangeMin: 5, online: false, lastTs: 0 };
+const cardsEl = document.getElementById("cards");
+const chart = document.getElementById("chart");
+const dotEl = document.getElementById("dot");
+const stateEl = document.getElementById("state");
+const feedbackEl = document.getElementById("feedback");
+
+/* ---------- 卡片 ---------- */
+cardsEl.innerHTML = Object.entries(METRICS).map(([key, m]) => `
+  <div class="card">
+    <div class="k">${m.label}</div>
+    <div class="v" id="v-${key}">---<small>${m.unit}</small></div>
+  </div>`).join("");
+
+function fmt(key, v) {
+  if (v === null || v === undefined) return "---";
+  if (key === "lux") return v.toFixed(0);
+  if (key === "press") return v.toFixed(1);
+  return v.toFixed(1);
+}
+
+function updateCards(sample) {
+  for (const key of Object.keys(METRICS)) {
+    const el = document.getElementById("v-" + key);
+    el.innerHTML = `${fmt(key, sample ? sample[key] : null)}<small>${METRICS[key].unit}</small>`;
+  }
+}
+
+/* ---------- 指标 / 时间范围按钮 ---------- */
+const metricBtns = document.getElementById("metric-btns");
+metricBtns.innerHTML = Object.entries(METRICS)
+  .map(([k, m], i) => `<button data-metric="${k}" class="${i === 0 ? "active" : ""}">${m.label}</button>`)
+  .join("");
+
+metricBtns.addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  state.metric = b.dataset.metric;
+  metricBtns.querySelectorAll("button").forEach((x) => x.classList.toggle("active", x === b));
+  draw();
+});
+
+document.getElementById("range-btns").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  state.rangeMin = Number(b.dataset.min);
+  document.querySelectorAll("#range-btns button").forEach((x) => x.classList.toggle("active", x === b));
+  loadHistory();
+});
+
+/* ---------- 曲线（原生 Canvas，不依赖外网 CDN） ---------- */
+let rafId = 0;
+function scheduleDraw() {
+  if (rafId) return;
+  rafId = requestAnimationFrame(() => { rafId = 0; draw(); });
+}
+
+function draw() {
+  const dpr = window.devicePixelRatio || 1;
+  const w = chart.clientWidth;
+  const h = chart.clientHeight;
+  if (!w || !h) return;
+  chart.width = Math.round(w * dpr);
+  chart.height = Math.round(h * dpr);
+
+  const ctx = chart.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  const key = state.metric;
+  const unit = METRICS[key].unit;
+  const cut = state.rangeMin > 0 ? Date.now() / 1000 - state.rangeMin * 60 : 0;
+  const pts = state.points.filter((p) => p[key] !== null && p.ts >= cut);
+
+  const padL = 54, padR = 14, padT = 14, padB = 26;
+  const iw = w - padL - padR;
+  const ih = h - padT - padB;
+
+  ctx.font = '12px "PingFang SC", "Microsoft YaHei", sans-serif';
+  ctx.textBaseline = "middle";
+
+  if (pts.length === 0) {
+    ctx.fillStyle = "#6b7280";
+    ctx.textAlign = "center";
+    ctx.fillText("暂无数据，等设备上报…", w / 2, h / 2);
+    return;
+  }
+
+  let min = Infinity, max = -Infinity;
+  for (const p of pts) { min = Math.min(min, p[key]); max = Math.max(max, p[key]); }
+  if (max - min < 1e-6) { max = min + 1; }
+  const span = max - min;
+  min -= span * 0.1;
+  max += span * 0.1;
+
+  const yOf = (v) => padT + ih - ((v - min) / (max - min)) * ih;
+  const t0 = pts[0].ts;
+  const t1 = pts[pts.length - 1].ts;
+  const xOf = (t) => (t1 > t0 ? padL + ((t - t0) / (t1 - t0)) * iw : padL + iw / 2);
+
+  /* 网格 + Y 轴刻度 */
+  ctx.strokeStyle = "#eceef1";
+  ctx.fillStyle = "#9aa0a6";
+  ctx.textAlign = "right";
+  for (let i = 0; i <= 3; i++) {
+    const v = max - ((max - min) / 3) * i;
+    const y = yOf(v);
+    ctx.beginPath();
+    ctx.moveTo(padL, y);
+    ctx.lineTo(padL + iw, y);
+    ctx.stroke();
+    ctx.fillText(v.toFixed(1), padL - 8, y);
+  }
+
+  /* X 轴时间标签 */
+  const fmtTime = (ts) => {
+    const d = new Date(ts * 1000);
+    return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
+  };
+  ctx.textAlign = "center";
+  ctx.fillText(fmtTime(t0), padL, h - 12);
+  if (t1 > t0) {
+    ctx.fillText(fmtTime((t0 + t1) / 2), padL + iw / 2, h - 12);
+    ctx.fillText(fmtTime(t1), padL + iw, h - 12);
+  }
+
+  /* 折线与浅色填充 */
+  ctx.beginPath();
+  pts.forEach((p, i) => {
+    const x = xOf(p.ts), y = yOf(p[key]);
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  });
+  ctx.strokeStyle = "#0ab861";
+  ctx.lineWidth = 2;
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  ctx.stroke();
+
+  ctx.lineTo(xOf(pts[pts.length - 1].ts), padT + ih);
+  ctx.lineTo(xOf(pts[0].ts), padT + ih);
+  ctx.closePath();
+  ctx.fillStyle = "rgba(10, 184, 97, 0.08)";
+  ctx.fill();
+
+  /* 最新点 */
+  const last = pts[pts.length - 1];
+  ctx.beginPath();
+  ctx.arc(xOf(last.ts), yOf(last[key]), 3.5, 0, Math.PI * 2);
+  ctx.fillStyle = "#0ab861";
+  ctx.fill();
+
+  /* 单位与点数 */
+  ctx.fillStyle = "#9aa0a6";
+  ctx.textAlign = "left";
+  ctx.fillText(unit, padL + 4, padT + 2);
+  ctx.textAlign = "right";
+  ctx.fillText(`${pts.length} 点`, padL + iw, padT + 2);
+}
+
+window.addEventListener("resize", scheduleDraw);
+
+/* ---------- 在线状态 ---------- */
+function setOnline(online, ts) {
+  const changed = online !== state.online;
+  state.online = online;
+  dotEl.classList.toggle("on", online);
+  if (!online) {
+    stateEl.textContent = "离线 · 等待数据";
+    return;
+  }
+  const t = ts ? new Date(ts * 1000) : new Date();
+  const hhmmss = [t.getHours(), t.getMinutes(), t.getSeconds()]
+    .map((n) => String(n).padStart(2, "0")).join(":");
+  stateEl.textContent = `在线 · 最后数据 ${hhmmss}`;
+  if (changed) scheduleDraw();
+}
+
+setInterval(() => {
+  if (state.online && Date.now() / 1000 - state.lastTs > 30) setOnline(false);
+}, 5000);
+
+/* ---------- 历史与实时 ---------- */
+async function loadHistory() {
+  try {
+    const r = await fetch(`/api/history?minutes=${state.rangeMin}`);
+    const d = await r.json();
+    state.points = d.points || [];
+    const last = state.points[state.points.length - 1];
+    if (last) { updateCards(last); state.lastTs = last.ts; setOnline(true, last.ts); }
+    draw();
+  } catch (e) {
+    feedbackEl.textContent = "读取历史失败：" + e.message;
+    feedbackEl.classList.add("err");
+  }
+}
+
+function connectWs() {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const ws = new WebSocket(`${proto}://${location.host}/ws`);
+
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === "sample") {
+      state.points.push(msg.data);
+      state.lastTs = msg.data.ts;
+      updateCards(msg.data);
+      setOnline(true, msg.data.ts);
+      scheduleDraw();
+    } else if (msg.type === "hello") {
+      if (msg.sample) {
+        updateCards(msg.sample);
+        state.lastTs = msg.sample.ts;
+        setOnline(msg.online, msg.sample.ts);
+      }
+    }
+  };
+
+  ws.onopen = () => { loadHistory(); };
+  ws.onclose = () => { setOnline(false); setTimeout(connectWs, 2000); };
+  ws.onerror = () => { try { ws.close(); } catch (e) {} };
+}
+
+/* ---------- 控制 ---------- */
+async function send(cmd, val) {
+  feedbackEl.classList.remove("err");
+  feedbackEl.textContent = "下发中…";
+  try {
+    const r = await fetch("/api/control", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cmd, val }),
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || r.statusText);
+    feedbackEl.textContent = d.sent
+      ? `已下发到 ${d.topic}：${d.payload}`
+      : `发布失败：${d.payload}`;
+  } catch (e) {
+    feedbackEl.classList.add("err");
+    feedbackEl.textContent = "下发失败：" + e.message;
+  }
+}
+
+document.getElementById("led-on").onclick = () => send("led", 1);
+document.getElementById("led-off").onclick = () => send("led", 0);
+document.getElementById("beep").onclick = () => send("beep", 1);
+document.getElementById("interval-apply").onclick = () => {
+  const v = Number(document.getElementById("interval").value);
+  send("interval", v);
+};
+
+/* ---------- 启动 ---------- */
+draw();
+connectWs();
+</script>
+</body>
+</html>

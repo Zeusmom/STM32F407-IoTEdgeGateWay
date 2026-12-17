@@ -18,6 +18,9 @@ Bootloader/build_out/
 # 本机私有配置（WiFi 密码 / MQTT 私钥）
 App/Config/app_secrets.h
 
+# 网页服务：巴法云模式脚本含私钥，不入库
+tools/web/start_bemfa.bat
+
 # 本地过程记录与调试配置，不进入公开发布
 agents.md
 *.launch
