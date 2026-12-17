@@ -83,6 +83,8 @@ void Error_Handler(void);
 #define T_MISO_GPIO_Port GPIOB
 #define T_PEN_Pin GPIO_PIN_11
 #define T_PEN_GPIO_Port GPIOF
+#define RS485_RE_Pin GPIO_PIN_6
+#define RS485_RE_GPIO_Port GPIOG
 #define BEED_Pin GPIO_PIN_7
 #define BEED_GPIO_Port GPIOG
 #define W25_CS_Pin GPIO_PIN_8

@@ -71,6 +71,8 @@ static lv_obj_t *s_humi_val;
 static lv_obj_t *s_sens_lux;
 static lv_obj_t *s_sens_uv;
 static lv_obj_t *s_press_val;
+static lv_obj_t *s_rs485_t;
+static lv_obj_t *s_rs485_h;
 static lv_obj_t *s_clock;
 
 /* 控制页 */
@@ -336,8 +338,9 @@ static void page_home_create(void)
     lv_obj_t *scr = s_pages[PAGE_HOME];
     topbar(scr, "概览", PAGE_HOME);
 
-    /* 内容区（y=42~204）纵向可滚动：第 1 行温湿度、第 2 行光照/UV、第 3 行气压，
-     * 共 214px 高于可视区 162px，向上拖动查看气压卡。导航栏固定在 y=204 不动。 */
+    /* 内容区（y=42~204）纵向可滚动：第 1 行温湿度、第 2 行光照/UV、第 3 行气压、
+     * 第 4 行 RS485 外部温湿度，共 286px 高于可视区 162px，向上拖动查看下方卡片。
+     * 导航栏固定在 y=204 不动。 */
     lv_obj_t *con = lv_obj_create(scr);
     lv_obj_set_pos(con, 0, 42);
     lv_obj_set_size(con, 320, 162);
@@ -371,6 +374,14 @@ static void page_home_create(void)
     (void)label_new(pc, "PRESS", FONT_S, COL_MUTED, 10, 6);
     s_press_val = label_new(pc, "----.-", FONT_L, COL_TEXT, 10, 26);
     (void)label_new(pc, "hPa", FONT_S, COL_MUTED, 130, 34);
+
+    /* 第 4 行：RS485 外部温湿度（KTH2-R，Modbus RTU） */
+    lv_obj_t *rc = card_new(con, 10, 222, 300, 64);
+    (void)label_new(rc, "RS485 T/H", FONT_S, COL_MUTED, 10, 6);
+    s_rs485_t = label_new(rc, "--.-", FONT_L, COL_TEXT, 10, 26);
+    (void)label_new(rc, "C", FONT_S, COL_MUTED, 118, 34);
+    s_rs485_h = label_new(rc, "--.-", FONT_L, COL_TEXT, 164, 26);
+    (void)label_new(rc, "%", FONT_S, COL_MUTED, 272, 34);
 
     /* 顶栏正中时钟：NTP 授时后走字，未授时显示占位 */
     s_clock = label_new(scr, "-- --:--:--", FONT_S, COL_TEXT, 0, 0);
@@ -1019,11 +1030,41 @@ void gui_home_update_press(uint32_t press_pa, uint8_t valid)
     }
 }
 
+/* RS485 外部温湿度：temp_x10/humi_x10 均为 ×10 定点；无效时显示 --.- */
+void gui_home_update_rs485(int temp_x10, int humi_x10, uint8_t valid)
+{
+    if (valid)
+    {
+        int t = temp_x10;
+        const char *sg = (t < 0) ? "-" : "";
+        if (t < 0) { t = -t; }
+
+        if (s_rs485_t != NULL)
+        {
+            lv_label_set_text_fmt(s_rs485_t, "%s%d.%d", sg, t / 10, t % 10);
+        }
+        if (s_rs485_h != NULL)
+        {
+            lv_label_set_text_fmt(s_rs485_h, "%d.%d", humi_x10 / 10, humi_x10 % 10);
+        }
+    }
+    else
+    {
+        if (s_rs485_t != NULL)
+        {
+            lv_label_set_text(s_rs485_t, "--.-");
+        }
+        if (s_rs485_h != NULL)
+        {
+            lv_label_set_text(s_rs485_h, "--.-");
+        }
+    }
+}
+
 int gui_home_alarm_active(void)
 {
     return (s_alarm_active != 0u) ? 1 : 0;
 }
-
 void gui_home_alarm_mute(void)
 {
     s_alarm_mute_req = 1u;

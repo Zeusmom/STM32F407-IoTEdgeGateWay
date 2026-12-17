@@ -104,6 +104,29 @@ int app_pack_sensor_json(const sensor_msg_t *msg, char *out, uint32_t out_size)
         cJSON_AddStringToObject(params, "press", "null");
     }
 
+    /* 外部 RS485 变送器温湿度（KTH2-R）：同样失败报 null，不伪造 0 */
+    if (msg->rs_valid)
+    {
+        int16_t rt = msg->rs_temp_x10;
+        const char *sg = (rt < 0) ? "-" : "";
+        if (rt < 0)
+        {
+            rt = (int16_t)(-rt);
+        }
+        snprintf(val, sizeof(val), "%s%d.%d", sg, rt / 10, rt % 10);
+        cJSON_AddStringToObject(params, "temp_ext", val);
+
+        snprintf(val, sizeof(val), "%u.%u",
+                 (unsigned)(msg->rs_humi_x10 / 10u),
+                 (unsigned)(msg->rs_humi_x10 % 10u));
+        cJSON_AddStringToObject(params, "humi_ext", val);
+    }
+    else
+    {
+        cJSON_AddStringToObject(params, "temp_ext", "null");
+        cJSON_AddStringToObject(params, "humi_ext", "null");
+    }
+
     /* 打印成紧凑文本，拷到调用方缓冲后立即释放（不在 FreeRTOS 堆滞留） */
     char *printed = cJSON_PrintUnformatted(root);
     int len = -1;

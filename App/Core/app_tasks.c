@@ -13,6 +13,7 @@
 #include "bsp_guva_s12sd.h"
 #include "bsp_aht20.h"
 #include "bsp_bmp280.h"
+#include "bsp_rs485.h"
 #include "bsp_i2c_scan.h"
 #include "bsp_spi1_w25q.h"
 #include "bsp_i2c_at24c02.h"
@@ -25,6 +26,7 @@
 #include "app_msg.h"
 #include "app_pack.h"
 #include "app_cloud.h"
+#include "app_config.h"
 #include "bsp_iwdg.h"
 #include "main.h"
 #include <string.h>
@@ -109,6 +111,7 @@ static void probe_report(void)         { }
 #define SENSOR_EN_GUVA       1
 #define SENSOR_EN_AHT20      1
 #define SENSOR_EN_BMP280     1
+#define SENSOR_EN_RS485      1   /* KTH2-R Modbus RTU（USART2 + PG6 方向控制） */
 
 /* 上电存储自检（W25Q128 擦写读 + AT24C02 写读）。纯诊断用途，置 0 可跳过 */
 #define STORAGE_SELFTEST_EN  1
@@ -293,6 +296,12 @@ static void vSensorTask(void *pvParameters)
         }
     }
 #endif
+#if SENSOR_EN_RS485
+    /* P15 必须装 1-2/3-4 跳线帽，变送器 A/B 与 P4 对应；首次通信失败先查共地与 A/B 极性 */
+    (void)rs485_init(RS485_BAUD);
+    log_printf("[RS485] Modbus RTU master ready (USART2 9600 8N1, addr=%u)\r\n",
+               (unsigned)RS485_ADDR);
+#endif
     probe_set(PROBE_STAGE, 3u);
     app_pack_init();   /* Step15：cJSON 钩子挂 FreeRTOS 堆 */
 
@@ -372,6 +381,70 @@ static void vSensorTask(void *pvParameters)
         if (msg.press_valid)
         {
             msg.press_pa = press_pa;
+        }
+#endif
+
+#if SENSOR_EN_RS485
+        /* 外部温湿度：KTH2-R，03 读 0x0300/0x0301，失败按无效上报（不伪造 0） */
+        {
+            int16_t  rs_t = 0;
+            uint16_t rs_h = 0;
+            int      rs_ret = -2;
+
+            for (uint8_t attempt = 0u; attempt <= RS485_RETRY; attempt++)
+            {
+                rs_ret = rs485_read_th(RS485_ADDR, &rs_t, &rs_h, RS485_TIMEOUT_MS);
+                if (rs_ret == 0)
+                {
+                    break;
+                }
+            }
+
+            msg.rs_valid = (uint8_t)(rs_ret == 0);
+            if (msg.rs_valid)
+            {
+                msg.rs_temp_x10 = rs_t;
+                msg.rs_humi_x10 = rs_h;
+            }
+
+            /* 状态或数值变化才打印，避免 2s 一条刷屏 */
+            static uint8_t  last_rs_ok = 0xFFu;
+            static int16_t  last_rs_t  = 0x7FFF;
+            static uint16_t last_rs_h  = 0xFFFF;
+
+            if ((msg.rs_valid != last_rs_ok) ||
+                (msg.rs_valid && (rs_t != last_rs_t || rs_h != last_rs_h)))
+            {
+                last_rs_ok = msg.rs_valid;
+                if (msg.rs_valid)
+                {
+                    int16_t     rt = rs_t;
+                    const char *sg = (rt < 0) ? "-" : "";
+                    if (rt < 0) { rt = (int16_t)(-rt); }
+                    last_rs_t = rs_t;
+                    last_rs_h = rs_h;
+                    log_printf("[RS485] temp=%s%d.%d C, humi=%u.%u %%RH\r\n",
+                               sg, rt / 10, rt % 10,
+                               (unsigned)(rs_h / 10u), (unsigned)(rs_h % 10u));
+                }
+                else if (rs_ret == -2)
+                {
+                    log_printf("[RS485] timeout: check P15(1-2/3-4), A/B polarity, 12V & GND\r\n");
+                }
+                else if (rs_ret == -4)
+                {
+                    log_printf("[RS485] crc mismatch (check 9600 8N1 / bus interference)\r\n");
+                }
+                else if (rs_ret == -5)
+                {
+                    log_printf("[RS485] slave exception (check addr=%u)\r\n",
+                               (unsigned)RS485_ADDR);
+                }
+                else
+                {
+                    log_printf("[RS485] read failed (%d)\r\n", rs_ret);
+                }
+            }
         }
 #endif
 
@@ -595,6 +668,19 @@ static void vGuiTask(void *pvParameters)
                 last_pa = last.press_pa;
                 last_pa_valid = last.press_valid;
                 gui_home_update_press(last.press_pa, last.press_valid);
+            }
+        }
+        {
+            static int16_t  last_rt = 0x7FFF;
+            static uint16_t last_rh = 0xFFFF;
+            static uint8_t  last_rv = 0xFFu;
+            if (last.rs_temp_x10 != last_rt || last.rs_humi_x10 != last_rh ||
+                last.rs_valid != last_rv)
+            {
+                last_rt = last.rs_temp_x10;
+                last_rh = last.rs_humi_x10;
+                last_rv = last.rs_valid;
+                gui_home_update_rs485(last.rs_temp_x10, last.rs_humi_x10, last.rs_valid);
             }
         }
 

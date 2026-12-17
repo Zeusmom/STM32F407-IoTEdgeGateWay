@@ -44,4 +44,12 @@
 #define CLOUD_PING_MS         20000u                 /* 心跳周期（keepalive 30s） */
 #define CLOUD_PUB_MS          10000u                 /* 上报节流：免费版约 10 条/分钟 */
 
+/* ======================= RS485 温湿度变送器（KTH2-R） ====================== */
+/* 板载 MAX485(U7) 经 P15 跳线(1-2/3-4) 接 USART2：PA2=TX / PA3=RX / PG6=RE。
+ * 变送器出厂值：地址 1、9600 8N1；寄存器映射见 bsp_rs485.h。 */
+#define RS485_ADDR            1u                     /* 从站地址（0x000C 可改） */
+#define RS485_BAUD            9600u                  /* 波特率（0x000D 可改） */
+#define RS485_TIMEOUT_MS      200u                   /* 单次应答超时 */
+#define RS485_RETRY           1u                     /* 失败重试次数（0=不重试） */
+
 #endif /* APP_CONFIG_H */

@@ -20,6 +20,7 @@ void gui_home_update_sensor(int t_int, int t_dec, int h_int, int h_dec);  /* 温
 void gui_home_update_lux(unsigned short lux, unsigned char valid);   /* 光照强度 lx */
 void gui_home_update_uv(unsigned short uv_x10, unsigned char valid); /* UV 指数 ×10 */
 void gui_home_update_press(uint32_t press_pa, unsigned char valid); /* 气压 Pa */
+void gui_home_update_rs485(int temp_x10, int humi_x10, unsigned char valid); /* RS485 外部温湿度 ×10 */
 void gui_home_update_cloud(app_cloud_state_t st, const char *host);       /* 上云状态刷新 */
 
 /* 报警：任意任务可查询当前是否报警；静音只置请求标志，由 GUI 任务生效 */

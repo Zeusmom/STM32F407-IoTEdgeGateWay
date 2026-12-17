@@ -37,6 +37,9 @@ typedef struct
     uint8_t  uv_valid;   /* 1=本次采样成功，0=ADC 失败 */
     uint32_t press_pa;   /* 气压，单位 Pa（BMP280，典型 30000~110000） */
     uint8_t  press_valid;/* 1=本次读取成功，0=I2C 失败/未接模块 */
+    int16_t  rs_temp_x10; /* 外部 RS485 变送器温度 ×10（266 = 26.6C） */
+    uint16_t rs_humi_x10; /* 外部 RS485 变送器湿度 ×10（687 = 68.7%RH） */
+    uint8_t  rs_valid;    /* 1=本次 Modbus 读取成功，0=超时/CRC/未接线 */
 } sensor_msg_t;
 
 /* ========================= 发布 / 订阅（StepE 定案） ====================== */
