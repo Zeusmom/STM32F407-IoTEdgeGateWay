@@ -817,6 +817,7 @@ void app_tasks_create(void)
 {
     log_reset_cause();
     probe_report();
+    app_cloud_cfg_init();   /* 读 AT24C02：云端档位 + 上报周期（须在 GUI 建页前完成） */
 
     for (uint32_t i = 0; i < sizeof(s_task_table) / sizeof(s_task_table[0]); i++)
     {

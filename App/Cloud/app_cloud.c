@@ -26,6 +26,7 @@ extern void probe_inc(uint32_t idx);
 #include "app_ota.h"
 #include "app_tasks.h"
 #include "bsp_gpio.h"
+#include "bsp_i2c_at24c02.h"
 #include "cJSON.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -55,9 +56,119 @@ static uint32_t s_last_pub_seq = 0;
 static uint32_t s_pub_cnt = 0;
 static uint32_t s_last_pub_ms = 0;
 static uint32_t s_last_cache_ms = 0;
-static volatile uint32_t s_pub_ms = CLOUD_PUB_MS;   /* 下行 interval 命令 / GUI 可修改 */
+static volatile uint32_t s_pub_ms = CLOUD_PUB_MS_DEFAULT;  /* 下行 interval 命令 / GUI 可修改 */
 static uint32_t s_last_ping = 0;
 static uint8_t  s_pong = 0;
+
+/* ======================= 云端档位（GUI 切换 + AT24C02 保存） ============== */
+typedef struct
+{
+    const char *host;
+    uint16_t    port;
+    const char *client_id;
+    const char *topic;
+} cloud_profile_def_t;
+
+static const cloud_profile_def_t k_profiles[APP_CLOUD_PROFILE_NUM] =
+{
+    { EDGE_MQTT_HOST,  EDGE_MQTT_PORT,  EDGE_MQTT_CLIENT,  EDGE_MQTT_TOPIC  },
+    { CLOUD_MQTT_HOST, CLOUD_MQTT_PORT, CLOUD_MQTT_CLIENT, CLOUD_MQTT_TOPIC },
+};
+
+static const char *const k_profile_name[APP_CLOUD_PROFILE_NUM] = { "RK3568", "巴法云" };
+
+/* AT24C02 布局：0x00~0x07 上电自检区，0x20~0x3D 触摸校准，0x40 起空闲 */
+#define CLOUD_CFG_EE_ADDR   0x40u
+#define CLOUD_CFG_MAGIC0    0x45u    /* 'E' */
+#define CLOUD_CFG_MAGIC1    0x47u    /* 'G' */
+#define CLOUD_CFG_SIZE      8u
+
+static volatile uint8_t s_profile = CLOUD_PROFILE_DEFAULT;
+static volatile uint8_t s_reconnect_req = 0u;   /* 切档后请求重连 */
+static volatile uint8_t s_save_req = 0u;        /* 由云任务落盘，避免 GUI 里写 EEPROM */
+
+static uint8_t cloud_cfg_sum(const uint8_t *b, uint8_t n)
+{
+    uint8_t s = 0x5Au;
+    for (uint8_t i = 0; i < n; i++)
+    {
+        s = (uint8_t)(s + b[i]);
+    }
+    return s;
+}
+
+/* 只在云任务里调用（EEPROM 页写约 5ms） */
+static void cloud_cfg_save(void)
+{
+    uint8_t b[CLOUD_CFG_SIZE];
+    uint32_t sec = s_pub_ms / 1000u;
+
+    b[0] = CLOUD_CFG_MAGIC0;
+    b[1] = CLOUD_CFG_MAGIC1;
+    b[2] = (uint8_t)s_profile;
+    b[3] = (uint8_t)(sec & 0xFFu);
+    b[4] = (uint8_t)((sec >> 8) & 0xFFu);
+    b[5] = 0u;
+    b[6] = 0u;
+    b[7] = cloud_cfg_sum(b, 7u);
+    (void)at24c02_write(CLOUD_CFG_EE_ADDR, b, sizeof(b));
+}
+
+void app_cloud_cfg_init(void)
+{
+    uint8_t b[CLOUD_CFG_SIZE];
+    uint32_t sec;
+
+    if (at24c02_read(CLOUD_CFG_EE_ADDR, b, sizeof(b)) != AT24C02_OK)
+    {
+        return;
+    }
+    if (b[0] != CLOUD_CFG_MAGIC0 || b[1] != CLOUD_CFG_MAGIC1 || b[7] != cloud_cfg_sum(b, 7u))
+    {
+        return;   /* 首次上电或参数损坏：用编译默认值 */
+    }
+    if (b[2] >= APP_CLOUD_PROFILE_NUM)
+    {
+        return;
+    }
+    sec = (uint32_t)b[3] | ((uint32_t)b[4] << 8);
+    if (sec < CLOUD_PUB_MIN_S || sec > CLOUD_PUB_MAX_S)
+    {
+        return;
+    }
+
+    s_profile = b[2];
+    s_pub_ms = sec * 1000u;
+    log_printf("[CFG] profile=%s interval=%lus\r\n",
+               k_profile_name[s_profile], (unsigned long)sec);
+}
+
+uint8_t app_cloud_get_profile(void)
+{
+    return s_profile;
+}
+
+void app_cloud_set_profile(uint8_t profile)
+{
+    if (profile >= APP_CLOUD_PROFILE_NUM || profile == s_profile)
+    {
+        return;
+    }
+    s_profile = profile;
+    s_reconnect_req = 1u;   /* 由云任务关 socket 重连 */
+    s_save_req = 1u;
+    log_printf("[CFG] switch to %s\r\n", k_profile_name[profile]);
+}
+
+const char *app_cloud_profile_name(uint8_t profile)
+{
+    return (profile < APP_CLOUD_PROFILE_NUM) ? k_profile_name[profile] : "--";
+}
+
+const char *app_cloud_profile_host(uint8_t profile)
+{
+    return (profile < APP_CLOUD_PROFILE_NUM) ? k_profiles[profile].host : "--";
+}
 
 static char     s_json[APP_PACK_JSON_SIZE];
 static uint8_t  s_pkt[CLOUD_PKT_MAX];
@@ -75,9 +186,10 @@ uint32_t app_cloud_get_pub_interval_s(void)
 
 void app_cloud_set_pub_interval_s(uint32_t sec)
 {
-    if (sec < 10u) { sec = 10u; }
-    if (sec > 300u) { sec = 300u; }
+    if (sec < CLOUD_PUB_MIN_S) { sec = CLOUD_PUB_MIN_S; }
+    if (sec > CLOUD_PUB_MAX_S) { sec = CLOUD_PUB_MAX_S; }
     s_pub_ms = sec * 1000u;
+    s_save_req = 1u;        /* 由云任务写 EEPROM，GUI 侧不阻塞 */
 }
 
 /* ============================ MQTT 组包 =============================== */
@@ -98,7 +210,8 @@ static int mqtt_rem_encode(uint8_t *p, uint32_t rem)
 /* CONNECT（MQTT 3.1.1，clean session，无用户名密码） */
 static int mqtt_build_connect(uint8_t *buf, int cap)
 {
-    int idlen = (int)strlen(CLOUD_CLIENT_ID);
+    const char *cid = k_profiles[s_profile].client_id;
+    int idlen = (int)strlen(cid);
     uint32_t rem = 10u + 2u + (uint32_t)idlen;
     int pos = 0;
 
@@ -117,7 +230,7 @@ static int mqtt_build_connect(uint8_t *buf, int cap)
 
     buf[pos++] = 0x00;
     buf[pos++] = (uint8_t)idlen;
-    memcpy(&buf[pos], CLOUD_CLIENT_ID, (size_t)idlen); pos += idlen;
+    memcpy(&buf[pos], cid, (size_t)idlen); pos += idlen;
 
     return pos;
 }
@@ -536,13 +649,14 @@ static int cloud_tcp(void)
 {
     char cmd[96];
     int r;
+    const cloud_profile_def_t *p = &k_profiles[s_profile];
 
     (void)esp_cmd("AT+CIPCLOSE\r\n", "OK", 1000u);   /* 清理残留 socket */
     esp_clear_link_lost();   /* 主动关闭返回的 "CLOSED" 不是掉线 */
 
     (void)snprintf(cmd, sizeof(cmd),
                    "AT+CIPSTART=\"TCP\",\"%s\",%d\r\n",
-                   MQTT_BROKER_HOST, (int)MQTT_BROKER_PORT);
+                   p->host, (int)p->port);
 
     r = esp_cmd(cmd, "OK", 15000u);
     if (r != 0)
@@ -551,7 +665,8 @@ static int cloud_tcp(void)
         return -1;
     }
 
-    log_printf("[TCP] connected %s:%d\r\n", MQTT_BROKER_HOST, (int)MQTT_BROKER_PORT);
+    log_printf("[TCP] connected %s:%d (%s)\r\n", p->host, (int)p->port,
+               k_profile_name[s_profile]);
     return 0;
 }
 
@@ -591,8 +706,9 @@ static int cloud_subscribe(void)
 {
     int n;
     int r;
+    const char *topic = k_profiles[s_profile].topic;
 
-    n = mqtt_build_subscribe(s_pkt, (int)sizeof(s_pkt), CLOUD_TOPIC_SET);
+    n = mqtt_build_subscribe(s_pkt, (int)sizeof(s_pkt), topic);
     if (n <= 0) return -1;
 
     if (esp_tcp_send(s_pkt, (uint16_t)n) != 0)
@@ -612,7 +728,7 @@ static int cloud_subscribe(void)
         }
         if ((s_pkt[0] & 0xF0u) == 0x90u)
         {
-            log_printf("[MQTT] subscribed \"%s\"\r\n", CLOUD_TOPIC_SET);
+            log_printf("[MQTT] subscribed \"%s\"\r\n", topic);
             return 0;
         }
         if ((s_pkt[0] & 0xF0u) == 0x30u)
@@ -694,7 +810,7 @@ static int cloud_online(void)
         if (has_cached > 0)
         {
             n = mqtt_build_publish(s_pkt, (int)sizeof(s_pkt),
-                                   CLOUD_TOPIC_POST, s_json, clen);
+                                   k_profiles[s_profile].topic, s_json, clen);
             if (n <= 0 || esp_tcp_send(s_pkt, (uint16_t)n) != 0)
             {
                 log_printf("[CACHE] replay tx failed, pending=%lu\r\n",
@@ -712,7 +828,7 @@ static int cloud_online(void)
             if (jl > 0)
             {
                 n = mqtt_build_publish(s_pkt, (int)sizeof(s_pkt),
-                                       CLOUD_TOPIC_POST, s_json, jl);
+                                       k_profiles[s_profile].topic, s_json, jl);
                 if (n > 0)
                 {
                     if (esp_tcp_send(s_pkt, (uint16_t)n) != 0)
@@ -809,12 +925,12 @@ const char *app_cloud_ip(void)
 
 const char *app_cloud_host(void)
 {
-    return MQTT_BROKER_HOST;
+    return k_profiles[s_profile].host;
 }
 
 const char *app_cloud_topic(void)
 {
-    return CLOUD_TOPIC_SET;
+    return k_profiles[s_profile].topic;
 }
 
 void vCloudTask(void *pvParameters)
@@ -830,6 +946,24 @@ void vCloudTask(void *pvParameters)
     for (;;)
     {
         probe_inc(9u);   /* cloud 任务探针（BKP9R） */
+
+        /* GUI 改档 / 改周期后置位：EEPROM 落盘与断链重连都在本任务做，
+         * 避免 GUI 回调里做阻塞写或打断 MQTT 事务。 */
+        if (s_save_req)
+        {
+            s_save_req = 0u;
+            cloud_cfg_save();
+        }
+        if (s_reconnect_req)
+        {
+            s_reconnect_req = 0u;
+            (void)esp_cmd("AT+CIPCLOSE\r\n", "OK", 1000u);
+            esp_clear_link_lost();          /* 主动关闭的 CLOSED 不算掉线 */
+            s_fail_cnt = 0;
+            s_state = ST_BACKOFF;
+            s_next_tick = now_ms();         /* 立即重连，不等退避 */
+        }
+
         /* 非在线状态也持续缓存最新采样，恢复后按 FIFO 补传 */
         if (s_state != ST_ONLINE)
         {

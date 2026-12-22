@@ -24,6 +24,17 @@ typedef enum
     APP_CLOUD_RETRY,
 } app_cloud_state_t;
 
+/* 云端档位：0=K1 MINI 局域网 mosquitto，1=巴法云直连（GUI 可切换，存 AT24C02） */
+typedef enum
+{
+    APP_CLOUD_PROFILE_RK = 0,
+    APP_CLOUD_PROFILE_BEMFA,
+    APP_CLOUD_PROFILE_NUM,
+} app_cloud_profile_t;
+
+/* 上电读取 EEPROM 中的档位与周期（app_tasks_create 里调一次） */
+void app_cloud_cfg_init(void);
+
 /* WiFi 上云任务：探测 -> 连 WiFi -> 连 TCP -> MQTT 连接/订阅 -> 周期上报 */
 void vCloudTask(void *pvParameters);
 
@@ -39,9 +50,15 @@ const char *app_cloud_host(void);
 /* 当前订阅/下行的基础主题（如 YOUR_TOPIC） */
 const char *app_cloud_topic(void);
 
-/* 上报周期（秒），GUI 与云端 interval 命令共用，范围 10~300s */
+/* 上报周期（秒），GUI 与云端 interval 命令共用，范围 1~300s */
 uint32_t app_cloud_get_pub_interval_s(void);
 void     app_cloud_set_pub_interval_s(uint32_t sec);
+
+/* 云端档位：set 会保存到 EEPROM 并触发一次重连 */
+uint8_t     app_cloud_get_profile(void);
+void        app_cloud_set_profile(uint8_t profile);
+const char *app_cloud_profile_name(uint8_t profile);
+const char *app_cloud_profile_host(uint8_t profile);
 
 #ifdef __cplusplus
 }

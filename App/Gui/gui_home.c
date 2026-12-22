@@ -5,6 +5,7 @@
   ******************************************************************************
   */
 #include "gui_home.h"
+#include "app_config.h"
 #include "app_offline.h"
 #include "app_ota.h"
 #include "app_time.h"
@@ -78,7 +79,9 @@ static lv_obj_t *s_clock;
 /* 控制页 */
 static lv_obj_t *s_led_state;
 static lv_obj_t *s_beep_state;
-static lv_obj_t *s_interval_val;
+static lv_obj_t *s_interval_val;    /* 待确认值（编辑中） */
+static lv_obj_t *s_interval_now;    /* 当前生效值 */
+static uint32_t  s_interval_edit;   /* 编辑缓冲，确认后才下发 */
 
 /* 报警页 */
 static lv_obj_t *s_ch_btn[ALARM_CH_COUNT];
@@ -125,6 +128,9 @@ static lv_obj_t *s_cloud_host;
 static lv_obj_t *s_cloud_ip;
 static lv_obj_t *s_cloud_topic;
 static lv_obj_t *s_cloud_pending;
+static lv_obj_t *s_cloud_profile;                       /* 当前档位文字 */
+static lv_obj_t *s_prof_btn[APP_CLOUD_PROFILE_NUM];     /* 档位选择按钮 */
+static uint8_t   s_prof_pending;                        /* 待确认档位 */
 
 /* 系统页 */
 static lv_obj_t *s_sys_fw;
@@ -278,7 +284,11 @@ static void update_control(void)
     }
     if (s_interval_val != NULL)
     {
-        lv_label_set_text_fmt(s_interval_val, "%lu s",
+        lv_label_set_text_fmt(s_interval_val, "%lu s", (unsigned long)s_interval_edit);
+    }
+    if (s_interval_now != NULL)
+    {
+        lv_label_set_text_fmt(s_interval_now, "生效 %lu s",
                               (unsigned long)app_cloud_get_pub_interval_s());
     }
 }
@@ -303,13 +313,21 @@ static void beep_event(lv_event_t *e)
     }
 }
 
-static void interval_event(lv_event_t *e)
+/* ±步进只改编辑缓冲，不立即生效，避免误触把周期改乱 */
+static void interval_edit_event(lv_event_t *e)
 {
-    int sec = (int)app_cloud_get_pub_interval_s();
-    sec += (int)(intptr_t)lv_event_get_user_data(e);
-    if (sec < 10) { sec = 10; }
-    if (sec > 300) { sec = 300; }
-    app_cloud_set_pub_interval_s((uint32_t)sec);
+    int sec = (int)s_interval_edit + (int)(intptr_t)lv_event_get_user_data(e);
+    if (sec < (int)CLOUD_PUB_MIN_S) { sec = (int)CLOUD_PUB_MIN_S; }
+    if (sec > (int)CLOUD_PUB_MAX_S) { sec = (int)CLOUD_PUB_MAX_S; }
+    s_interval_edit = (uint32_t)sec;
+    update_control();
+}
+
+/* 确认键：把编辑值下发给云端任务（并写入 EEPROM） */
+static void interval_confirm_event(lv_event_t *e)
+{
+    (void)e;
+    app_cloud_set_pub_interval_s(s_interval_edit);
     update_control();
 }
 
@@ -404,12 +422,25 @@ static void page_control_create(void)
     (void)label_new(beep, "蜂鸣测试", FONT_S, COL_MUTED, 12, 8);
     s_beep_state = label_new(beep, "关", FONT_L, COL_MUTED, 12, 30);
 
-    lv_obj_t *ic = card_new(scr, 10, 110, 300, 80);
-    (void)label_new(ic, "上报周期", FONT_S, COL_MUTED, 12, 8);
-    (void)button_new(ic, 12, 30, 48, 44, "-", interval_event, (void *)(intptr_t)-10);
-    (void)button_new(ic, 240, 30, 48, 44, "+", interval_event, (void *)(intptr_t)10);
-    s_interval_val = label_new(ic, "10 s", FONT_L, COL_TEXT, 0, 0);
-    lv_obj_align(s_interval_val, LV_ALIGN_CENTER, 0, 12);
+    lv_obj_t *ic = card_new(scr, 10, 106, 300, 88);
+    (void)label_new(ic, "上报周期", FONT_S, COL_MUTED, 12, 6);
+    s_interval_now = label_new(ic, "生效 -- s", FONT_S, COL_MUTED, 110, 6);
+
+    (void)button_new(ic, 10, 30, 42, 44, "-1", interval_edit_event, (void *)(intptr_t)-1);
+    (void)button_new(ic, 56, 30, 42, 44, "+1", interval_edit_event, (void *)(intptr_t)1);
+    (void)button_new(ic, 102, 30, 50, 44, "+10", interval_edit_event, (void *)(intptr_t)10);
+
+    s_interval_val = label_new(ic, "-- s", FONT_L, COL_TEXT, 158, 40);
+
+    lv_obj_t *ok = button_new(ic, 216, 30, 72, 44, NULL, interval_confirm_event, NULL);
+    lv_obj_set_style_bg_color(ok, lv_color_hex(COL_ACCENT), 0);
+    lv_obj_set_style_bg_color(ok, lv_color_hex(COL_ACCENT_DARK),
+                              LV_PART_MAIN | LV_STATE_PRESSED);
+    lv_obj_t *okl = label_new(ok, "确认", FONT_S, COL_ACCENT_ON, 0, 0);
+    lv_obj_center(okl);
+
+    s_interval_edit = app_cloud_get_pub_interval_s();
+    update_control();
 
     nav_create(scr, PAGE_CONTROL);
 }
@@ -622,23 +653,91 @@ static void page_alarm_create(void)
 }
 
 /* ------------------------------ 云端页 ------------------------------------ */
+/* 档位按钮只改待确认选择，按“确认”才真正切链（避免误触导致掉线） */
+static void cloud_prof_refresh(void)
+{
+    uint8_t applied = app_cloud_get_profile();
+
+    for (int i = 0; i < APP_CLOUD_PROFILE_NUM; i++)
+    {
+        if (s_prof_btn[i] == NULL)
+        {
+            continue;
+        }
+        uint8_t sel = ((uint8_t)i == s_prof_pending) ? 1u : 0u;
+        lv_obj_set_style_bg_color(s_prof_btn[i],
+                                  lv_color_hex(sel ? COL_ACCENT : COL_CARD), 0);
+        lv_obj_t *l = lv_obj_get_child(s_prof_btn[i], 0);
+        if (l != NULL)
+        {
+            lv_obj_set_style_text_color(l,
+                                        lv_color_hex(sel ? COL_ACCENT_ON : COL_TEXT), 0);
+        }
+    }
+
+    if (s_cloud_profile != NULL)
+    {
+        lv_label_set_text(s_cloud_profile, app_cloud_profile_name(applied));
+    }
+    if (s_cloud_host != NULL)
+    {
+        lv_label_set_text(s_cloud_host, app_cloud_host());
+    }
+    if (s_cloud_topic != NULL)
+    {
+        lv_label_set_text(s_cloud_topic, app_cloud_topic());
+    }
+}
+
+static void cloud_prof_pick_event(lv_event_t *e)
+{
+    int idx = (int)(intptr_t)lv_event_get_user_data(e);
+    if (idx >= 0 && idx < APP_CLOUD_PROFILE_NUM)
+    {
+        s_prof_pending = (uint8_t)idx;
+    }
+    cloud_prof_refresh();
+}
+
+static void cloud_prof_confirm_event(lv_event_t *e)
+{
+    (void)e;
+    app_cloud_set_profile(s_prof_pending);   /* 断链重连 + 写 EEPROM（云任务执行） */
+    cloud_prof_refresh();
+}
+
 static void page_cloud_create(void)
 {
     lv_obj_t *scr = s_pages[PAGE_CLOUD];
     topbar(scr, "云端链路", PAGE_CLOUD);
 
-    lv_obj_t *c = card_new(scr, 10, 42, 300, 150);
-    s_cloud_state   = row_value(c, 8,   "状态");
-    s_cloud_host    = row_value(c, 36,  "服务器");
-    s_cloud_ip      = row_value(c, 64,  "本机地址");
-    s_cloud_topic   = row_value(c, 92,  "主题");
-    s_cloud_pending = row_value(c, 120, "缓存");
+    lv_obj_t *c = card_new(scr, 10, 42, 300, 108);
+    s_cloud_state   = row_value(c, 4,  "状态");
+    s_cloud_profile = row_value(c, 24, "档位");
+    s_cloud_host    = row_value(c, 44, "服务器");
+    s_cloud_ip      = row_value(c, 64, "本机地址");
+    s_cloud_topic   = row_value(c, 84, "主题");
 
     lv_label_set_text(s_cloud_state, "启动");
-    lv_label_set_text(s_cloud_host, app_cloud_host());
     lv_label_set_text(s_cloud_ip, app_cloud_ip());
-    lv_label_set_text(s_cloud_topic, app_cloud_topic());
 
+    /* 档位选择：RK3568 / 巴法云 + 确认 */
+    lv_obj_t *p = card_new(scr, 10, 156, 300, 44);
+    s_prof_pending = app_cloud_get_profile();
+    s_prof_btn[APP_CLOUD_PROFILE_RK]    = button_new(p, 8,   4, 92, 36, "RK3568",
+                                                     cloud_prof_pick_event,
+                                                     (void *)(intptr_t)APP_CLOUD_PROFILE_RK);
+    s_prof_btn[APP_CLOUD_PROFILE_BEMFA] = button_new(p, 104, 4, 84, 36, "巴法云",
+                                                     cloud_prof_pick_event,
+                                                     (void *)(intptr_t)APP_CLOUD_PROFILE_BEMFA);
+    lv_obj_t *ok = button_new(p, 196, 4, 88, 36, NULL, cloud_prof_confirm_event, NULL);
+    lv_obj_set_style_bg_color(ok, lv_color_hex(COL_ACCENT), 0);
+    lv_obj_set_style_bg_color(ok, lv_color_hex(COL_ACCENT_DARK),
+                              LV_PART_MAIN | LV_STATE_PRESSED);
+    lv_obj_t *okl = label_new(ok, "确认", FONT_S, COL_ACCENT_ON, 0, 0);
+    lv_obj_center(okl);
+
+    cloud_prof_refresh();
     nav_create(scr, PAGE_CLOUD);
 }
 
@@ -797,8 +896,11 @@ static void update_system(void)
                    (unsigned long)pending, (unsigned long)dropped);
     lv_label_set_text(s_sys_cache, buf);
 
-    (void)snprintf(buf, sizeof(buf), "%lu 待传", (unsigned long)pending);
-    lv_label_set_text(s_cloud_pending, buf);
+    if (s_cloud_pending != NULL)
+    {
+        (void)snprintf(buf, sizeof(buf), "%lu 待传", (unsigned long)pending);
+        lv_label_set_text(s_cloud_pending, buf);
+    }
 
     const char *ip = app_cloud_ip();
     lv_label_set_text(s_cloud_ip, (ip[0] != '\0') ? ip : "--");
@@ -885,6 +987,11 @@ void gui_home_process(void)
             s_page_idx = target;
             lv_scr_load(s_pages[target]);
             s_last_sys_ms = 0u;
+            if (target == PAGE_CLOUD)
+            {
+                s_prof_pending = app_cloud_get_profile();   /* 进入页面同步已生效档位 */
+                cloud_prof_refresh();
+            }
         }
     }
     else
@@ -896,6 +1003,11 @@ void gui_home_process(void)
             s_page_idx = (s_page_idx + req + PAGE_COUNT) % PAGE_COUNT;
             lv_scr_load(s_pages[s_page_idx]);
             s_last_sys_ms = 0u;
+            if (s_page_idx == PAGE_CLOUD)
+            {
+                s_prof_pending = app_cloud_get_profile();
+                cloud_prof_refresh();
+            }
         }
     }
 

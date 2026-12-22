@@ -14,21 +14,19 @@
 #define WIFI_SSID          "YOUR_WIFI_SSID"
 #define WIFI_PASS          "YOUR_WIFI_PASS"
 
-/* 巴法云 MQTT：
- *   服务器 mqtt.bemfa.com:9501（普通 TCP）
- *   clientId = 用户私钥（UID），username/password 留空
- *   主题在巴法云 MQTT 控制台创建
- */
-#define MQTT_BROKER_HOST   "mqtt.bemfa.com"
-#define MQTT_BROKER_PORT   9501
-#define BEMFA_UID          "YOUR_BEMFA_UID"
-#define BEMFA_TOPIC        "YOUR_TOPIC"
+/* ---- 云端档位 0：K1 MINI 边缘网关（局域网 mosquitto，上电默认） ----
+ * clientId 不能与网关自身重名（如 k1mini-gateway），否则会互相踢下线。 */
+#define EDGE_MQTT_HOST     "192.168.1.205"
+#define EDGE_MQTT_PORT     1883
+#define EDGE_MQTT_CLIENT   "stm32-edgegw"
+#define EDGE_MQTT_TOPIC    "edge/property"
 
-/* 切回本机 mosquitto 调试时改成：
- * #define MQTT_BROKER_HOST   "192.168.1.100"
- * #define MQTT_BROKER_PORT   1883
- * #define BEMFA_UID          "edge-gw-001"
- * #define BEMFA_TOPIC        "edge/property"
- */
+/* ---- 云端档位 1：巴法云（外网直连，clientId 必须是私钥 UID） ----
+ * 服务器 mqtt.bemfa.com:9501（普通 TCP），username/password 留空，
+ * 主题需在巴法云 MQTT 控制台创建。 */
+#define CLOUD_MQTT_HOST    "mqtt.bemfa.com"
+#define CLOUD_MQTT_PORT    9501
+#define CLOUD_MQTT_CLIENT  "YOUR_BEMFA_UID"
+#define CLOUD_MQTT_TOPIC   "YOUR_TOPIC"
 
 #endif /* APP_SECRETS_H */

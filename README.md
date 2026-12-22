@@ -68,13 +68,20 @@ IoTEdgeGateway/
 Copy-Item App/Config/app_secrets.example.h App/Config/app_secrets.h
 ```
 
-然后编辑 `App/Config/app_secrets.h`：
+然后编辑 `App/Config/app_secrets.h`，里面有两档云端配置（GUI 云端页可运行时切换，选择结果存 AT24C02）：
 
 ```c
-#define WIFI_SSID          "你的2.4GHz WiFi名称"
-#define WIFI_PASS          "你的WiFi密码"
-#define BEMFA_UID          "你的巴法云私钥"
-#define BEMFA_TOPIC        "你的MQTT主题"
+/* 档位 0：K1 MINI 局域网 mosquitto（上电默认） */
+#define EDGE_MQTT_HOST     "192.168.1.205"
+#define EDGE_MQTT_PORT     1883
+#define EDGE_MQTT_CLIENT   "stm32-edgegw"
+#define EDGE_MQTT_TOPIC    "edge/property"
+
+/* 档位 1：巴法云（clientId 必须是私钥 UID） */
+#define CLOUD_MQTT_HOST    "mqtt.bemfa.com"
+#define CLOUD_MQTT_PORT    9501
+#define CLOUD_MQTT_CLIENT  "你的巴法云私钥"
+#define CLOUD_MQTT_TOPIC   "你的MQTT主题"
 ```
 
 `App/Config/app_secrets.h` 已被 `.gitignore` 忽略。仓库中的 `app_secrets.example.h` 仅包含占位符。
