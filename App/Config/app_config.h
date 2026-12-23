@@ -49,6 +49,12 @@
 /* NTP 授时（WiFi 连上后、开 MQTT TCP 前，临时 UDP 连接查询一次） */
 #define NTP_SERVER            "ntp.aliyun.com"
 #define NTP_PORT              123u
+/* 网口版 SNTP：本工程没开 DNS，直接写 IPv4，按顺序尝试。
+ * 首选用 RK3568 自带的 ntpd（已与公网同步），这样不依赖 RK 开 IP 转发/NAT；
+ * 后两个公网地址只在 RK 配了 NAT 出网时才有用。 */
+#define NTP_IP_1              NET_GATEWAY_IP        /* RK3568 ntpd 192.168.10.1 */
+#define NTP_IP_2              "203.107.6.88"        /* ntp.aliyun.com */
+#define NTP_IP_3              "120.25.115.20"       /* ntp1.aliyun.com */
 #define CLOUD_PING_MS         20000u                 /* 心跳周期（keepalive 30s） */
 #define CLOUD_PUB_MS_DEFAULT  2000u                  /* 默认上报周期 2s（1~300s，GUI 可调） */
 #define CLOUD_PUB_MIN_S       1u                     /* 周期下限（秒） */

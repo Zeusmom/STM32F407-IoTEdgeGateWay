@@ -103,3 +103,34 @@ int app_time_get(app_time_t *out)
     out->sec   = st.Seconds;
     return 1;
 }
+
+/* 公历日期 -> 距 1970-01-01 的天数（Howard Hinnant days_from_civil） */
+static uint32_t days_from_civil(uint32_t y, uint32_t m, uint32_t d)
+{
+    uint32_t era, yoe, doy, doe;
+
+    if (m <= 2u)
+    {
+        y -= 1u;
+    }
+    era = y / 400u;
+    yoe = y - era * 400u;
+    doy = (153u * ((m > 2u) ? (m - 3u) : (m + 9u)) + 2u) / 5u + d - 1u;
+    doe = yoe * 365u + yoe / 4u - yoe / 100u + doy;
+    return era * 146097u + doe - 719468u;
+}
+
+uint32_t app_time_get_utc(void)
+{
+    app_time_t t;
+    uint32_t   bj;
+
+    if (!app_time_get(&t))
+    {
+        return 0u;
+    }
+
+    bj  = days_from_civil(t.year, t.month, t.day) * 86400u;
+    bj += (uint32_t)t.hour * 3600u + (uint32_t)t.min * 60u + t.sec;
+    return (bj >= TIME_TZ_OFFSET_S) ? (bj - TIME_TZ_OFFSET_S) : 0u;
+}

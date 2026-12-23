@@ -13,6 +13,7 @@
   * ******************************************************************************
   */
 #include "app_pack.h"
+#include "app_time.h"
 #include "cJSON.h"
 #include "FreeRTOS.h"
 #include <stdio.h>
@@ -45,6 +46,16 @@ int app_pack_sensor_json(const sensor_msg_t *msg, char *out, uint32_t out_size)
     char id_str[12];
     snprintf(id_str, sizeof(id_str), "%lu", (unsigned long)msg->seq);
     cJSON_AddStringToObject(root, "id", id_str);
+
+    /* ts：UTC 秒，仅 RTC 已授时时带上。整数在 cJSON 里走 "%d" 分支，
+     * 不依赖浮点 printf；上位机可用它对齐时间轴，未授时则不带该字段 */
+    {
+        uint32_t ts = app_time_get_utc();
+        if (ts != 0u)
+        {
+            cJSON_AddNumberToObject(root, "ts", (double)ts);
+        }
+    }
 
     cJSON *params = cJSON_CreateObject();
     if (params == NULL)

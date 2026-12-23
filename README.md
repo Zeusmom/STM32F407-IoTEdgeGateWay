@@ -9,7 +9,8 @@
 - **双形态上云**（`APP_NET_ETH` 切换）：
   - **网口版**：LwIP 协议栈 + 板载 LAN8720A（RMII），静态 IP 直连 RK3568 边缘服务器上的 mosquitto，硬件校验和关闭、发送失败自恢复；
   - **WiFi 版**：ESP8266 AT 指令、USART6、MQTT 3.1.1，巴法云基础主题上下行，GUI 可在「RK3568 / 巴法云」两档间切换并掉电记忆。
-- **统一主题与报文**：两个形态都使用 `edge/property` 主题与 `{"id","params"}` 结构，上位机无需区分来源。
+- **统一主题与报文**：两个形态都使用 `edge/property` 主题与 `{"id","ts","params"}` 结构，上位机无需区分来源。
+- **时间同步**：WiFi 版用 ESP8266 AT 通道查 NTP；网口版用 lwIP 原生 SNTP 向 RK3568 自带的 ntpd（`192.168.10.1:123`）对时，不依赖 RK 开 IP 转发/NAT。上电对时一次、未授时每 60s 重试、已授时每 6 小时校准一次，报文带 `ts`（UTC 秒）。
 - **本地仪表盘**：FSMC LCD、LVGL 8，包含概览、控制、报警、云端、系统五页，触摸与按键均可操作。
 - **网页仪表盘**：`tools/web` 提供 FastAPI + WebSocket 页面，支持本地 mosquitto 与巴法云两种模式，实时曲线与远程控制。
 - **断网续传**：W25Q128 尾部 4MB 环形缓存，掉电后可继续补传。
@@ -170,12 +171,13 @@ powershell.exe -ExecutionPolicy Bypass -File Bootloader/build_boot.ps1
 上行示例（板载 AHT20 + RS485 外部探头）：
 
 ```json
-{"id":"12","params":{"temp":"8.7","humi":"51.7","lux":"2","uv":"0.1","press":"1017.4","temp_ext":"10.7","humi_ext":"41.7"}}
+{"id":"12","ts":1798008101,"params":{"temp":"8.7","humi":"51.7","lux":"2","press":"1017.4","temp_ext":"10.7","humi_ext":"41.7"}}
 ```
 
+- `ts`：UTC 秒（整数），仅在 RTC 已完成授时时出现；上位机可用它对齐时间轴
 - `temp`/`humi`：板载 AHT20 温湿度（℃，%RH）
 - `temp_ext`/`humi_ext`：RS485 变送器 KTH2-R 温湿度（℃，%RH）
-- `lux`：BH1750 光照（lx）；`uv`：GUVA-S12SD 紫外线指数；`press`：BMP280 气压（hPa）
+- `lux`：BH1750 光照（lx）；`press`：BMP280 气压（hPa）
 - 任一通道采样失败时对应字段为字符串 `"null"`，不影响其它通道
 
 下行示例：
@@ -245,7 +247,7 @@ mosquitto_pub -h 127.0.0.1 -t edge/property -m \
 ## 使用注意
 
 - ESP8266 只能连接 2.4GHz WiFi，且必须把 B1 拨码切到 ESP8266 一侧。
-- 以太网依赖 B1 拨码 ON（PA1 作 REF_CLK）；网口版下 RS485 与 NTP 授时暂不可用，远程 OTA 已支持（见上节）。
+- 以太网依赖 B1 拨码 ON（PA1 作 REF_CLK）；网口版下 RS485 暂不可用，远程 OTA 与 NTP 授时已支持（见上节）。
 - RS485 使用前必须装 P15 的 1-2、3-4 跳线帽，P14（RS232 使能）保持断开。
 - KTH2-R 需要 7~30V 独立供电，且 GND 与开发板共地；A/B 无响应时先对调两线。
 - 任一传感器故障不会阻止其它通道独立显示和上报，对应字段自动变为 `null`。

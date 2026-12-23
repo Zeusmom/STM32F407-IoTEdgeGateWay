@@ -24,6 +24,7 @@ extern void probe_inc(uint32_t idx);
 #include "app_time.h"
 #include "app_offline.h"
 #include "app_ota.h"
+#include "app_sntp.h"
 #include "app_tasks.h"
 #include "bsp_gpio.h"
 #include "bsp_i2c_at24c02.h"
@@ -1001,6 +1002,38 @@ void vCloudTask(void *pvParameters)
 
         MX_LWIP_Process();     /* 收包 + 协议栈超时 + link 状态检测 */
         app_mqtt_step();       /* 连接/订阅/按周期上报 */
+
+        /* 网口版授时：上电联网后对一次；未授时每 60s 重试；已授时每 6h 校一次 */
+        {
+            static uint32_t s_last_ntp = 0u;
+            static uint8_t  s_ntp_once = 0u;
+
+            if (app_mqtt_is_online() != 0)
+            {
+                uint32_t t = now_ms();
+                uint8_t  need = 0u;
+
+                if (s_ntp_once == 0u)
+                {
+                    need = 1u;
+                }
+                else if (!app_time_is_synced())
+                {
+                    need = ((t - s_last_ntp) >= 60000u) ? 1u : 0u;
+                }
+                else
+                {
+                    need = ((t - s_last_ntp) >= (6u * 3600u * 1000u)) ? 1u : 0u;
+                }
+
+                if (need != 0u)
+                {
+                    s_ntp_once = 1u;
+                    s_last_ntp = t;
+                    (void)app_sntp_sync();
+                }
+            }
+        }
 
         /* 诊断（精简）：只在链路变化、发送失败时各打一行，不周期刷屏 */
         {

@@ -38,6 +38,9 @@ int app_time_get(app_time_t *out);
 /* 是否已完成授时（备份寄存器 DR1 标志） */
 int app_time_is_synced(void);
 
+/* 当前 UTC 秒（1970 起）。未授时返回 0 */
+uint32_t app_time_get_utc(void);
+
 #ifdef __cplusplus
 }
 #endif
