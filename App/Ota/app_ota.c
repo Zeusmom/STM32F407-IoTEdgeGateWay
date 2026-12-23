@@ -12,6 +12,7 @@
   ******************************************************************************
   */
 #include "app_ota.h"
+#include "app_config.h"      /* APP_NET_ETH：决定走 AT 通道还是 lwIP 传输 */
 #include "ota_meta.h"
 #include "ota_crc32.h"
 #include "bsp_esp8266.h"
