@@ -33,8 +33,6 @@ typedef struct
     uint8_t  humi_dec;   /* 湿度小数部分 */
     uint16_t lux;        /* 光照强度，单位 lx（BH1750） */
     uint8_t  lux_valid;  /* 1=本次读取成功，0=I2C 失败/未接模块 */
-    uint16_t uv_x10;     /* UV 指数 ×10（32 表示 3.2，GUVA-S12SD） */
-    uint8_t  uv_valid;   /* 1=本次采样成功，0=ADC 失败 */
     uint32_t press_pa;   /* 气压，单位 Pa（BMP280，典型 30000~110000） */
     uint8_t  press_valid;/* 1=本次读取成功，0=I2C 失败/未接模块 */
     int16_t  rs_temp_x10; /* 外部 RS485 变送器温度 ×10（266 = 26.6C） */

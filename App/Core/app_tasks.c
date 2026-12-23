@@ -10,7 +10,6 @@
 #include "bsp_gpio.h"
 #include "bsp_uart.h"
 #include "bsp_bh1750.h"
-#include "bsp_guva_s12sd.h"
 #include "bsp_aht20.h"
 #include "bsp_bmp280.h"
 #include "bsp_rs485.h"
@@ -108,10 +107,15 @@ static void probe_report(void)         { }
 /* 1=启用该传感器，0=完全跳过（不初始化、不读取、不打印）。
  * 未启用的通道在云端上报为 null、界面显示 ---，不影响其它通道。 */
 #define SENSOR_EN_BH1750     1
-#define SENSOR_EN_GUVA       1
 #define SENSOR_EN_AHT20      1
 #define SENSOR_EN_BMP280     1
+/* 以太网启用后 PA2(MDIO) 被占，板载 MAX485 的 USART2 不可用；
+ * 待外接 MAX485 模块并改到 UART4(PC10/PC11) 后再置 1。 */
+#if APP_NET_ETH
+#define SENSOR_EN_RS485      0
+#else
 #define SENSOR_EN_RS485      1   /* KTH2-R Modbus RTU（USART2 + PG6 方向控制） */
+#endif
 
 /* ====================== 采样节拍（Step35 提速） ========================== */
 /* AHT20 转换固定 80ms，是单拍硬下限；其它通道塞进该窗口后单拍约 85ms。
@@ -351,7 +355,6 @@ static void vSensorTask(void *pvParameters)
 
         /* 采集顺序（Step35）：先触发 AHT20，把 80ms 转换窗口用来采其它通道，
          * 窗口末尾再读 AHT20 结果，单拍从 ~105ms 降到 ~85ms。 */
-        uint16_t uv_mv = 0u;
         int      aht_ret = -1;
         uint32_t t_aht_ms = 0u;
 #if SENSOR_EN_AHT20
@@ -360,9 +363,6 @@ static void vSensorTask(void *pvParameters)
 #endif
 #if SENSOR_EN_BH1750
         msg.lux_valid = (uint8_t)(bh1750_read(&msg.lux) == 0);
-#endif
-#if SENSOR_EN_GUVA
-        msg.uv_valid  = (uint8_t)(guva_read(&msg.uv_x10, &uv_mv) == 0);
 #endif
 
         /* 气压：Normal 模式，读取零等待 */
@@ -481,39 +481,16 @@ static void vSensorTask(void *pvParameters)
             log_printf("[PACK] build/validate FAILED (len=%d)\r\n", jlen);
         }
 
-        /* 光照 / UV：数值变化才打印，避免 2s 一条刷屏。
-         * UV 按毫伏判断变化（指数分辨率只有 0.1，暗环境下恒 0 会看不到任何信息），
-         * 首拍 last_mv 初值 0xFFFF，故上电必打印一次，便于判断 ADC 是否工作。 */
+        /* 光照：数值变化才打印，避免 2s 一条刷屏。 */
         {
 #if SENSOR_EN_BH1750
             static uint16_t last_lux = 0xFFFFu;
-#endif
-#if SENSOR_EN_GUVA
-            static uint16_t last_uv_mv = 0xFFFFu;
-            static uint8_t  last_uv_ok = 0xFFu;
 #endif
 #if SENSOR_EN_BH1750
             if (msg.lux_valid && (msg.lux != last_lux))
             {
                 last_lux = msg.lux;
                 log_printf("[BH1750] %u lx\r\n", (unsigned)msg.lux);
-            }
-#endif
-#if SENSOR_EN_GUVA
-            if ((uv_mv != last_uv_mv) || (msg.uv_valid != last_uv_ok))
-            {
-                last_uv_mv = uv_mv;
-                last_uv_ok = msg.uv_valid;
-                if (msg.uv_valid)
-                {
-                    log_printf("[UV] %u mV -> idx %u.%u\r\n", (unsigned)uv_mv,
-                               (unsigned)(msg.uv_x10 / 10u),
-                               (unsigned)(msg.uv_x10 % 10u));
-                }
-                else
-                {
-                    log_printf("[UV] adc read failed\r\n");
-                }
             }
 #endif
         }
@@ -679,16 +656,6 @@ static void vGuiTask(void *pvParameters)
                 last_lux = last.lux;
                 last_lux_valid = last.lux_valid;
                 gui_home_update_lux(last.lux, last.lux_valid);
-            }
-        }
-        {
-            static uint16_t last_uv = 0xFFFFu;
-            static uint8_t  last_uv_valid = 0xFFu;
-            if (last.uv_x10 != last_uv || last.uv_valid != last_uv_valid)
-            {
-                last_uv = last.uv_x10;
-                last_uv_valid = last.uv_valid;
-                gui_home_update_uv(last.uv_x10, last.uv_valid);
             }
         }
         {

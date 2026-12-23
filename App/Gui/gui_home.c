@@ -70,7 +70,6 @@ static lv_obj_t *s_top_cloud[PAGE_COUNT];
 static lv_obj_t *s_temp_val;
 static lv_obj_t *s_humi_val;
 static lv_obj_t *s_sens_lux;
-static lv_obj_t *s_sens_uv;
 static lv_obj_t *s_press_val;
 static lv_obj_t *s_rs485_t;
 static lv_obj_t *s_rs485_h;
@@ -378,14 +377,10 @@ static void page_home_create(void)
     s_humi_val = label_new(hc, "--.-", FONT_L, COL_TEXT, 10, 30);
     (void)label_new(hc, "%", FONT_S, COL_MUTED, 118, 38);
 
-    lv_obj_t *lc = card_new(con, 10, 78, 146, 64);
+    lv_obj_t *lc = card_new(con, 10, 78, 300, 64);
     (void)label_new(lc, "光照", FONT_S, COL_MUTED, 10, 8);
     s_sens_lux = label_new(lc, "---", FONT_L, COL_TEXT, 10, 30);
-    (void)label_new(lc, "lx", FONT_S, COL_MUTED, 96, 38);
-
-    lv_obj_t *uc = card_new(con, 164, 78, 146, 64);
-    (void)label_new(uc, "UV", FONT_S, COL_MUTED, 10, 8);
-    s_sens_uv = label_new(uc, "-.-", FONT_L, COL_TEXT, 10, 30);
+    (void)label_new(lc, "lx", FONT_S, COL_MUTED, 250, 38);
 
     /* 第 3 行：气压（BMP280） */
     lv_obj_t *pc = card_new(con, 10, 150, 300, 64);
@@ -702,6 +697,15 @@ static void cloud_prof_pick_event(lv_event_t *e)
 static void cloud_prof_confirm_event(lv_event_t *e)
 {
     (void)e;
+#if APP_NET_ETH
+    /* 网口版：WiFi 与以太网由板载 B1 拨码硬件互斥，巴法云档位在本固件下不可用 */
+    if (s_prof_pending != APP_CLOUD_PROFILE_RK)
+    {
+        s_prof_pending = app_cloud_get_profile();
+        cloud_prof_refresh();
+        return;
+    }
+#endif
     app_cloud_set_profile(s_prof_pending);   /* 断链重连 + 写 EEPROM（云任务执行） */
     cloud_prof_refresh();
 }
@@ -736,6 +740,12 @@ static void page_cloud_create(void)
                               LV_PART_MAIN | LV_STATE_PRESSED);
     lv_obj_t *okl = label_new(ok, "确认", FONT_S, COL_ACCENT_ON, 0, 0);
     lv_obj_center(okl);
+
+#if APP_NET_ETH
+    /* 网口版：巴法云档位置灰不可选（B1 拨码决定 PA1 给 REF_CLK，WiFi 物理断开） */
+    lv_obj_add_state(s_prof_btn[APP_CLOUD_PROFILE_BEMFA], LV_STATE_DISABLED);
+    lv_obj_set_style_opa(s_prof_btn[APP_CLOUD_PROFILE_BEMFA], LV_OPA_40, 0);
+#endif
 
     cloud_prof_refresh();
     nav_create(scr, PAGE_CLOUD);
@@ -1105,22 +1115,6 @@ void gui_home_update_lux(uint16_t lux, uint8_t valid)
     if (valid)
     {
         s_cur_val[ALARM_CH_LUX] = (int32_t)lux;
-    }
-}
-
-void gui_home_update_uv(uint16_t uv_x10, uint8_t valid)
-{
-    if (s_sens_uv != NULL)
-    {
-        if (valid)
-        {
-            lv_label_set_text_fmt(s_sens_uv, "%u.%u",
-                                  (unsigned)(uv_x10 / 10u), (unsigned)(uv_x10 % 10u));
-        }
-        else
-        {
-            lv_label_set_text(s_sens_uv, "-.-");
-        }
     }
 }
 

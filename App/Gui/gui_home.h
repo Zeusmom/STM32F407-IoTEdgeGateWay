@@ -18,7 +18,6 @@ void gui_home_page_request(int delta);  /* 任一任务调用：-1 上一页 / +
 void gui_home_process(void);       /* GUI 任务循环调用：处理翻页与周期状态刷新 */
 void gui_home_update_sensor(int t_int, int t_dec, int h_int, int h_dec);  /* 温湿度 */
 void gui_home_update_lux(unsigned short lux, unsigned char valid);   /* 光照强度 lx */
-void gui_home_update_uv(unsigned short uv_x10, unsigned char valid); /* UV 指数 ×10 */
 void gui_home_update_press(uint32_t press_pa, unsigned char valid); /* 气压 Pa */
 void gui_home_update_rs485(int temp_x10, int humi_x10, unsigned char valid); /* RS485 外部温湿度 ×10 */
 void gui_home_update_cloud(app_cloud_state_t st, const char *host);       /* 上云状态刷新 */

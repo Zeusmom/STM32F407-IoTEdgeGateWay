@@ -13,9 +13,21 @@
 #define APP_CONFIG_H
 
 /* ============================ 上行通道选择 ================================ */
+/* 1 = 以太网 LwIP（STM32 网口 <-> RK3568 网口A，静态 192.168.10.2）
+ * 0 = ESP8266 WiFi（USART6 PC6/PC7，巴法云 / 局域网 AP）
+ * 注意：网口启用后 PA2(MDIO)/PC4(RXD0) 被占用，RS485(USART2) 与 GUVA(ADC1_IN14)
+ *       必须让位——当前工程已移除 GUVA，RS485 待迁到 UART4 后再启用。 */
 #ifndef APP_NET_ETH
-#define APP_NET_ETH   0
+#define APP_NET_ETH   1
 #endif
+
+/* 历史 StepE 的 UDP 直发通道（app_udp.c），已被 MQTT 取代，保留源码仅供查阅 */
+#define APP_NET_UDP   0
+
+/* 以太网静态地址（与 RK3568 网口A 同网段，点对点，无需 NAT） */
+#define NET_LOCAL_IP      "192.168.10.2"
+#define NET_GATEWAY_IP    "192.168.10.1"
+#define NET_NETMASK       "255.255.255.0"
 
 /* WiFi / broker 私有配置（不入库，见 App/Config/app_secrets.h） */
 #include "app_secrets.h"

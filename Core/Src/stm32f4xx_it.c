@@ -63,7 +63,6 @@ void fault_dump(uint32_t *stack, uint32_t exc_lr);
 /* External variables --------------------------------------------------------*/
 extern TIM_HandleTypeDef htim7;
 extern UART_HandleTypeDef huart1;
-extern UART_HandleTypeDef huart2;
 extern UART_HandleTypeDef huart6;
 extern TIM_HandleTypeDef htim6;
 
@@ -232,20 +231,6 @@ void USART1_IRQHandler(void)
 }
 
 /**
-  * @brief This function handles USART2 global interrupt.
-  */
-void USART2_IRQHandler(void)
-{
-  /* USER CODE BEGIN USART2_IRQn 0 */
-
-  /* USER CODE END USART2_IRQn 0 */
-  HAL_UART_IRQHandler(&huart2);
-  /* USER CODE BEGIN USART2_IRQn 1 */
-
-  /* USER CODE END USART2_IRQn 1 */
-}
-
-/**
   * @brief This function handles TIM6 global interrupt, DAC1 and DAC2 underrun error interrupts.
   */
 void TIM6_DAC_IRQHandler(void)
@@ -309,5 +294,16 @@ void fault_dump(uint32_t *stack, uint32_t exc_lr)
     for (;;)
     {
     }
+}
+/* 以太网中断：CubeMX 未启用 ETH 外设（我们手工恢复 LwIP），不会生成该向量；
+ * 但 ethernetif.c 的 MspInit 会 HAL_NVIC_EnableIRQ(ETH_IRQn)，
+ * 缺这个入口会落到 Default_Handler 死循环，故放在 USER CODE 区手工维护。 */
+extern ETH_HandleTypeDef heth;
+extern volatile uint32_t g_eth_irq_cnt;
+
+void ETH_IRQHandler(void)
+{
+  g_eth_irq_cnt++;
+  HAL_ETH_IRQHandler(&heth);
 }
 /* USER CODE END 1 */

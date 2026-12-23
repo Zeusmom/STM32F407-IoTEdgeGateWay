@@ -68,7 +68,7 @@ int app_pack_sensor_json(const sensor_msg_t *msg, char *out, uint32_t out_size)
         cJSON_AddStringToObject(params, "humi", "null");
     }
 
-    /* 光照 + UV：采样失败时上报 null，不伪造 0 */
+    /* 光照：采样失败时上报 null，不伪造 0 */
     char val[16];
     if (msg->lux_valid)
     {
@@ -78,17 +78,6 @@ int app_pack_sensor_json(const sensor_msg_t *msg, char *out, uint32_t out_size)
     else
     {
         cJSON_AddStringToObject(params, "lux", "null");
-    }
-
-    if (msg->uv_valid)
-    {
-        snprintf(val, sizeof(val), "%u.%u", (unsigned)(msg->uv_x10 / 10u),
-                 (unsigned)(msg->uv_x10 % 10u));
-        cJSON_AddStringToObject(params, "uv", val);
-    }
-    else
-    {
-        cJSON_AddStringToObject(params, "uv", "null");
     }
 
     /* 气压（BMP280）：Pa 转 hPa 一位小数，失败报 null */

@@ -35,8 +35,12 @@ typedef enum
 /* 上电读取 EEPROM 中的档位与周期（app_tasks_create 里调一次） */
 void app_cloud_cfg_init(void);
 
-/* WiFi 上云任务：探测 -> 连 WiFi -> 连 TCP -> MQTT 连接/订阅 -> 周期上报 */
+/* WiFi 上云任务：探测 -> 连 WiFi -> 连 TCP -> MQTT 连接/订阅 -> 周期上报
+ * 以太网版（APP_NET_ETH=1）本任务改为跑 LwIP：MX_LWIP_Init + MX_LWIP_Process */
 void vCloudTask(void *pvParameters);
+
+/* 下行命令入口（AT 通道与以太网通道共用）：解析 led/beep/interval/mem */
+void app_cloud_handle_payload(const char *payload, int len);
 
 /* 当前上云状态（任意任务可读，供 GUI 刷新） */
 app_cloud_state_t app_cloud_get_state(void);

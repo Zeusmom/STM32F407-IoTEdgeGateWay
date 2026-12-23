@@ -30,6 +30,19 @@ extern void probe_inc(uint32_t idx);
 #include "cJSON.h"
 #include "FreeRTOS.h"
 #include "task.h"
+
+#if APP_NET_ETH
+#include "lwip.h"          /* MX_LWIP_Init / MX_LWIP_Process */
+#include "lwip/netif.h"
+#include "lwip/ip4_addr.h"
+#include "app_mqtt.h"      /* LwIP MQTT 客户端（raw API） */
+
+/* ethernetif.c 里的收发计数（诊断用） */
+extern struct netif gnetif;          /* 定义在 LWIP/App/lwip.c（lwip.h 未导出） */
+extern volatile uint32_t g_eth_tx_err;
+extern volatile uint32_t g_eth_last_st;
+extern volatile uint32_t g_eth_errcode;
+#endif
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -150,6 +163,12 @@ uint8_t app_cloud_get_profile(void)
 
 void app_cloud_set_profile(uint8_t profile)
 {
+#if APP_NET_ETH
+    /* 以太网版只有一条通路（RK3568 网口A），档位切换无意义 */
+    (void)profile;
+    log_printf("[CFG] eth build: profile fixed to RK3568\r\n");
+    return;
+#else
     if (profile >= APP_CLOUD_PROFILE_NUM || profile == s_profile)
     {
         return;
@@ -158,6 +177,7 @@ void app_cloud_set_profile(uint8_t profile)
     s_reconnect_req = 1u;   /* 由云任务关 socket 重连 */
     s_save_req = 1u;
     log_printf("[CFG] switch to %s\r\n", k_profile_name[profile]);
+#endif
 }
 
 const char *app_cloud_profile_name(uint8_t profile)
@@ -427,6 +447,10 @@ static void cloud_handle_cmd(const char *payload, int len)
         }
         else if (strcmp(cmd->valuestring, "ota") == 0)
         {
+#if APP_NET_ETH
+            /* 以太网版没有 AT 通道：OTA 下载需另行实现 HTTP 客户端，先用 ST-Link 烧录 */
+            log_printf("[OTA] eth build: use ST-Link\r\n");
+#else
             cJSON *host = cJSON_GetObjectItemCaseSensitive(root, "host");
             cJSON *port = cJSON_GetObjectItemCaseSensitive(root, "port");
             cJSON *size = cJSON_GetObjectItemCaseSensitive(root, "size");
@@ -462,6 +486,7 @@ static void cloud_handle_cmd(const char *payload, int len)
             {
                 log_printf("[OTA] bad cmd\r\n");
             }
+#endif /* APP_NET_ETH */
         }
         else
         {
@@ -472,6 +497,13 @@ static void cloud_handle_cmd(const char *payload, int len)
     cJSON_Delete(root);
 }
 
+/* 下行命令的公共入口：AT 通道（handle_publish）与以太网通道（app_mqtt.c 回调）共用 */
+void app_cloud_handle_payload(const char *payload, int len)
+{
+    cloud_handle_cmd(payload, len);
+}
+
+#if !APP_NET_ETH
 /* 处理下行 PUBLISH：打印主题与载荷，并执行命令 */
 static void handle_publish(const uint8_t *pkt, int n)
 {
@@ -901,6 +933,7 @@ static void cloud_backoff(void)
     s_next_tick = now_ms() + CLOUD_RECONNECT_MS;
     s_state = ST_BACKOFF;
 }
+#endif /* !APP_NET_ETH */
 
 app_cloud_state_t app_cloud_get_state(void)
 {
@@ -925,18 +958,75 @@ const char *app_cloud_ip(void)
 
 const char *app_cloud_host(void)
 {
+#if APP_NET_ETH
+    return EDGE_MQTT_HOST;
+#else
     return k_profiles[s_profile].host;
+#endif
 }
 
 const char *app_cloud_topic(void)
 {
+#if APP_NET_ETH
+    return EDGE_MQTT_TOPIC;
+#else
     return k_profiles[s_profile].topic;
+#endif
 }
 
 void vCloudTask(void *pvParameters)
 {
     (void)pvParameters;
 
+#if APP_NET_ETH
+    /* ===== 以太网（LwIP raw API / NO_SYS=1）：协议栈由本任务独占 ===== */
+    app_pack_init();           /* 幂等：确保 cJSON 钩子已挂 FreeRTOS 堆 */
+    (void)strncpy(s_ip, NET_LOCAL_IP, sizeof(s_ip) - 1u);
+    s_ip[sizeof(s_ip) - 1u] = '\0';
+    MX_LWIP_Init();            /* lwip_init + netif_add + netif_up（静态 IP） */
+    log_printf("[NET] eth up %s -> broker %s:%u topic \"%s\"\r\n",
+               NET_LOCAL_IP, EDGE_MQTT_HOST, (unsigned)EDGE_MQTT_PORT, EDGE_MQTT_TOPIC);
+
+    for (;;)
+    {
+        probe_inc(9u);         /* cloud 任务探针（BKP9R） */
+
+        if (s_save_req)        /* GUI 改周期后落盘：EEPROM 写在云任务，不阻塞 GUI */
+        {
+            s_save_req = 0u;
+            cloud_cfg_save();
+        }
+        s_reconnect_req = 0u;  /* 以太网版只有一条通路，档位切换请求直接丢弃 */
+
+        MX_LWIP_Process();     /* 收包 + 协议栈超时 + link 状态检测 */
+        app_mqtt_step();       /* 连接/订阅/按周期上报 */
+
+        /* 诊断（精简）：只在链路变化、发送失败时各打一行，不周期刷屏 */
+        {
+            static uint8_t  s_link_prev = 0xFFu;
+            static uint32_t s_err_prev  = 0u;
+            uint8_t link = netif_is_link_up(&gnetif) ? 1u : 0u;
+
+            if (link != s_link_prev)
+            {
+                s_link_prev = link;
+                log_printf("[NET] link %s ip=%s\r\n", link ? "UP" : "DOWN",
+                           ip4addr_ntoa(netif_ip4_addr(&gnetif)));
+            }
+            if (g_eth_tx_err != s_err_prev)
+            {
+                s_err_prev = g_eth_tx_err;
+                log_printf("[NET] tx fail #%lu st=%lu ec=%lu\r\n",
+                           (unsigned long)g_eth_tx_err,
+                           (unsigned long)g_eth_last_st, (unsigned long)g_eth_errcode);
+            }
+        }
+
+        s_state = app_mqtt_is_online() ? ST_ONLINE : ST_BACKOFF;
+
+        vTaskDelay(pdMS_TO_TICKS(2));
+    }
+#else
     esp_init();
     app_pack_init();           /* 幂等：确保 cJSON 钩子已挂 FreeRTOS 堆 */
     offline_cache_init();      /* 扫描 W25Q，重建断网缓存读写指针 */
@@ -1055,4 +1145,5 @@ void vCloudTask(void *pvParameters)
 
         vTaskDelay(pdMS_TO_TICKS(10));
     }
+#endif /* APP_NET_ETH */
 }

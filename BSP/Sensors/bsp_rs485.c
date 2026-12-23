@@ -1,4 +1,4 @@
-/**
+﻿/**
   ******************************************************************************
   * @file    bsp_rs485.c
   * @brief   RS485 温湿度变送器（KTH2-R）Modbus RTU 主站实现
@@ -10,12 +10,17 @@
   ******************************************************************************
   */
 #include "bsp_rs485.h"
+#include "app_config.h"
 #include "bsp_uart.h"
 #include "main.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <stdio.h>
 #include <string.h>
+
+/* 以太网启用后 PA2 被 ETH_MDIO 占用，板载 MAX485 的 USART2 不可用。
+ * 待外接 MAX485 模块并改到 UART4(PC10/PC11) 后，把 huart2 换掉即可复用本驱动。 */
+#if !APP_NET_ETH
 
 extern UART_HandleTypeDef huart2;
 
@@ -210,3 +215,4 @@ void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
         s_rx_done = 1u;
     }
 }
+#endif /* !APP_NET_ETH */

@@ -44,7 +44,7 @@ echo [INFO] GCC : %GCC%
 REM ---- compile flags ----
 set "CPU=-mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard"
 set "DEFS=-DUSE_HAL_DRIVER -DSTM32F407xx -DLV_CONF_INCLUDE_SIMPLE"
-set "INC=-I%PROJ%\Core\Inc -I%PROJ%\BSP -I%PROJ%\BSP\System -I%PROJ%\BSP\Sensors -I%PROJ%\BSP\Connectivity -I%PROJ%\BSP\Display -I%PROJ%\BSP\Storage -I%PROJ%\App -I%PROJ%\App\Core -I%PROJ%\App\Config -I%PROJ%\App\Cloud -I%PROJ%\App\Storage -I%PROJ%\App\Ota -I%PROJ%\App\Gui -I%PROJ%\Drivers\STM32F4xx_HAL_Driver\Inc -I%PROJ%\Drivers\STM32F4xx_HAL_Driver\Inc\Legacy -I%PROJ%\Drivers\CMSIS\Device\ST\STM32F4xx\Include -I%PROJ%\Drivers\CMSIS\Include -I%PROJ%\FreeRTOS\Inc -I%PROJ%\ThirdParty\LVGL -I%PROJ%\ThirdParty\cJSON"
+set "INC=-I%PROJ%\Core\Inc -I%PROJ%\BSP -I%PROJ%\BSP\System -I%PROJ%\BSP\Sensors -I%PROJ%\BSP\Connectivity -I%PROJ%\BSP\Display -I%PROJ%\BSP\Storage -I%PROJ%\App -I%PROJ%\App\Core -I%PROJ%\App\Config -I%PROJ%\App\Cloud -I%PROJ%\App\Storage -I%PROJ%\App\Ota -I%PROJ%\App\Gui -I%PROJ%\Drivers\STM32F4xx_HAL_Driver\Inc -I%PROJ%\Drivers\STM32F4xx_HAL_Driver\Inc\Legacy -I%PROJ%\Drivers\CMSIS\Device\ST\STM32F4xx\Include -I%PROJ%\Drivers\CMSIS\Include -I%PROJ%\FreeRTOS\Inc -I%PROJ%\ThirdParty\LVGL -I%PROJ%\ThirdParty\cJSON -I%PROJ%\LWIP\App -I%PROJ%\LWIP\Target -I%PROJ%\Middlewares\Third_Party\LwIP\src\include -I%PROJ%\Middlewares\Third_Party\LwIP\system -I%PROJ%\Drivers\BSP\Components\lan8742"
 set "CFLAGS=%CPU% %DEFS% %INC% -Og -Wall -fdata-sections -ffunction-sections -g3"
 
 REM ---- collect and compile sources ----
@@ -64,6 +64,10 @@ if defined BUILD_ERROR goto :fail
 call :add_dir "%PROJ%\ThirdParty\LVGL" 0
 if defined BUILD_ERROR goto :fail
 call :add_dir "%PROJ%\ThirdParty\cJSON" 0
+if defined BUILD_ERROR goto :fail
+call :add_dir "%PROJ%\LWIP" 1
+if defined BUILD_ERROR goto :fail
+call :add_dir "%PROJ%\Middlewares\Third_Party\LwIP\src" 1
 if defined BUILD_ERROR goto :fail
 
 REM ---- assemble startup ----

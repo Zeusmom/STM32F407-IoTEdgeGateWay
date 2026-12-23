@@ -15,7 +15,7 @@
   */
 #include "app_config.h"
 
-#if APP_NET_ETH          /* 以太网通道关闭时不参与编译（当前走 ESP8266） */
+#if APP_NET_UDP          /* 历史 UDP 直发通道：已被 MQTT 取代，默认不参与编译 */
 
 #include "app_udp.h"
 #include "app_msg.h"
