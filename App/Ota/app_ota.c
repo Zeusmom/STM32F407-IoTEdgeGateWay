@@ -50,7 +50,7 @@ static uint8_t s_rx_buf[OTA_CHUNK_SIZE];
 #include "lwip/tcp.h"
 #include "lwip/ip4_addr.h"
 
-#define OTA_ETH_RING_SIZE   1024u
+#define OTA_ETH_RING_SIZE   4096u   /* 必须 > TCP_WND(2048)，否则窗口一开就溢出 */
 
 static struct tcp_pcb  *s_pcb;
 static uint8_t          s_ring[OTA_ETH_RING_SIZE];
@@ -99,7 +99,6 @@ static err_t ota_eth_recv(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t 
         return ERR_OK;
     }
 
-    u16_t total = p->tot_len;
     for (struct pbuf *q = p; q != NULL; q = q->next)
     {
         const uint8_t *d = (const uint8_t *)q->payload;
@@ -116,7 +115,7 @@ static err_t ota_eth_recv(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t 
         }
     }
     pbuf_free(p);
-    tcp_recved(pcb, total);
+    /* 这里不调 tcp_recved：等主循环把数据取走后再确认，靠接收窗口反压发送端 */
     return ERR_OK;
 }
 
@@ -207,6 +206,11 @@ static int ota_eth_read(uint8_t *buf, int cap)
     {
         buf[n++] = s_ring[s_ring_tail];
         s_ring_tail = (s_ring_tail + 1u) % OTA_ETH_RING_SIZE;
+    }
+
+    if ((n > 0) && (s_pcb != NULL))     /* 取走多少就确认多少，窗口随之恢复 */
+    {
+        tcp_recved(s_pcb, (u16_t)n);
     }
     return n;
 }
@@ -443,7 +447,8 @@ int app_ota_run(void)
         }
 
 #if APP_NET_ETH
-        if ((got < s_req.size) && (s_closed != 0u))
+        /* 对端 FIN 只代表发完了，环里可能还有没取走的尾巴：排空后再判失败 */
+        if ((got < s_req.size) && (s_closed != 0u) && (s_ring_head == s_ring_tail))
         {
             log_printf("[OTA] eth closed at %lu\r\n", (unsigned long)got);
             return ota_fail();

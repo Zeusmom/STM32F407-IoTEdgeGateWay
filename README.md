@@ -13,7 +13,7 @@
 - **本地仪表盘**：FSMC LCD、LVGL 8，包含概览、控制、报警、云端、系统五页，触摸与按键均可操作。
 - **网页仪表盘**：`tools/web` 提供 FastAPI + WebSocket 页面，支持本地 mosquitto 与巴法云两种模式，实时曲线与远程控制。
 - **断网续传**：W25Q128 尾部 4MB 环形缓存，掉电后可继续补传。
-- **OTA 升级**：独立 Bootloader、W25Q 固件暂存、CRC32 校验和掉电续搬。
+- **OTA 升级**：独立 Bootloader、W25Q 固件暂存、CRC32 校验和掉电续搬；WiFi 版走 ESP8266 AT 通道、网口版走 lwIP raw TCP，两种形态都支持远程下发。
 - **系统保护**：FreeRTOS 任务运行监控、IWDG 独立看门狗。
 
 ## 硬件资源
@@ -209,6 +209,31 @@ python tools/ota_server.py --host 192.168.1.100 --port 9000 --file build/IoTEdge
 
 其中 `--host` 必须替换为设备实际能够访问的局域网地址。脚本会输出固件大小、CRC32 和可下发的 OTA JSON 命令。设备校验成功并写入 READY 元数据后复位，由 Bootloader 完成搬运。
 
+### 网口版远程 OTA（经 RK3568 下发）
+
+网口版没有 WiFi 通道，固件服务器直接跑在 RK3568 上，由 STM32 通过 `192.168.10.0/24` 这条内网拉流：
+
+```bash
+# 1) 把新固件放到 RK
+scp build/IoTEdgeGateway.bin kickpi@<RK_IP>:/home/kickpi/ota/IoTEdgeGateway.bin
+
+# 2) RK 上重启服务器（--host 必须是 RK 与 STM32 直连网口的地址）
+fuser -k 9000/tcp; cd ~/ota && setsid nohup python3 -u ota_server.py \
+  --host 192.168.10.1 --port 9000 --file ~/ota/IoTEdgeGateway.bin >serve.log 2>&1 &
+
+# 3) 用服务器打印的 size/crc 下发（两个值必须与 serve.log 完全一致）
+mosquitto_pub -h 127.0.0.1 -t edge/property -m \
+  '{"cmd":"ota","host":"192.168.10.1","port":9000,"size":435864,"crc":"0xFD2ED8D9"}'
+```
+
+串口（USART1 115200）按顺序应出现 `[OTA] eth connected` → `[OTA] rx N/N` → `[OTA] ready, reboot to apply` → `[BOOT] ota READY` / `crc ok` / `ota write ...` / `jump to app`；RK 侧 `serve.log` 出现 `connected: 192.168.10.2:xxxxx` 与 `send done`。整包约 2 秒、搬运约 20 秒。GUI 系统页「升级」行会短暂显示 `下载 x%`，下载结束立即复位。
+
+```
+[OTA] eth closed at N     size 与实际文件不符，或服务器中途退出
+[OTA] eth connect timeout RK 上 9000 未监听 / STM32 网口或 B1 拨码异常
+[OTA] eth rx error @N     接收环溢出（正常情况下被 TCP 窗口反压，不应出现）
+```
+
 ## 断网续传
 
 - W25Q 尾部 4MB 使用 256B 定长记录，共 16384 个槽位。
@@ -220,7 +245,7 @@ python tools/ota_server.py --host 192.168.1.100 --port 9000 --file build/IoTEdge
 ## 使用注意
 
 - ESP8266 只能连接 2.4GHz WiFi，且必须把 B1 拨码切到 ESP8266 一侧。
-- 以太网依赖 B1 拨码 ON（PA1 作 REF_CLK）；网口版下 RS485、远程 OTA、NTP 授时暂不可用，OTA 走 ST-Link。
+- 以太网依赖 B1 拨码 ON（PA1 作 REF_CLK）；网口版下 RS485 与 NTP 授时暂不可用，远程 OTA 已支持（见上节）。
 - RS485 使用前必须装 P15 的 1-2、3-4 跳线帽，P14（RS232 使能）保持断开。
 - KTH2-R 需要 7~30V 独立供电，且 GND 与开发板共地；A/B 无响应时先对调两线。
 - 任一传感器故障不会阻止其它通道独立显示和上报，对应字段自动变为 `null`。
