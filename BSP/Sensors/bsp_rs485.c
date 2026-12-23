@@ -22,7 +22,43 @@
  * 待外接 MAX485 模块并改到 UART4(PC10/PC11) 后，把 huart2 换掉即可复用本驱动。 */
 #if !APP_NET_ETH
 
-extern UART_HandleTypeDef huart2;
+/* 以太网版在 CubeMX 里禁用了 USART2（PA2 让位 ETH_MDIO），因此这里自建实例，
+ * WiFi 版不再依赖 CubeMX 生成的 huart2 / MX_USART2_UART_Init / 中断服务函数。 */
+UART_HandleTypeDef huart2;
+
+static void rs485_uart2_hw_init(void)
+{
+    GPIO_InitTypeDef gpio = {0};
+
+    __HAL_RCC_GPIOA_CLK_ENABLE();
+    __HAL_RCC_USART2_CLK_ENABLE();
+
+    gpio.Pin       = GPIO_PIN_2 | GPIO_PIN_3;   /* PA2=TX(MAX485 DI) PA3=RX(RO) */
+    gpio.Mode      = GPIO_MODE_AF_PP;
+    gpio.Pull      = GPIO_PULLUP;
+    gpio.Speed     = GPIO_SPEED_FREQ_VERY_HIGH;
+    gpio.Alternate = GPIO_AF7_USART2;
+    HAL_GPIO_Init(GPIOA, &gpio);
+
+    huart2.Instance          = USART2;
+    huart2.Init.BaudRate     = 9600u;
+    huart2.Init.WordLength   = UART_WORDLENGTH_8B;
+    huart2.Init.StopBits     = UART_STOPBITS_1;
+    huart2.Init.Parity       = UART_PARITY_NONE;
+    huart2.Init.Mode         = UART_MODE_TX_RX;
+    huart2.Init.HwFlowCtl    = UART_HWCONTROL_NONE;
+    huart2.Init.OverSampling = UART_OVERSAMPLING_16;
+    (void)HAL_UART_Init(&huart2);
+
+    HAL_NVIC_SetPriority(USART2_IRQn, 6u, 0u);
+    HAL_NVIC_EnableIRQ(USART2_IRQn);
+}
+
+/* USART2 中断入口（CubeMX 已不再生成本函数，放在这里保证随驱动一起裁剪） */
+void USART2_IRQHandler(void)
+{
+    HAL_UART_IRQHandler(&huart2);
+}
 
 #define RS485_DE_TX()   HAL_GPIO_WritePin(RS485_RE_GPIO_Port, RS485_RE_Pin, GPIO_PIN_SET)
 #define RS485_DE_RX()   HAL_GPIO_WritePin(RS485_RE_GPIO_Port, RS485_RE_Pin, GPIO_PIN_RESET)
@@ -93,7 +129,14 @@ static void rs485_log_hex(const char *tag, const uint8_t *p, uint16_t n)
 
 int rs485_init(uint32_t baud)
 {
-    (void)baud;   /* 实际波特率由 CubeMX 的 USART2 配置决定，这里只做状态复位 */
+    (void)baud;   /* 波特率固定 9600（KTH2-R 出厂默认），这里只做状态复位 */
+
+    static uint8_t s_hw_ready = 0u;
+    if (!s_hw_ready)
+    {
+        rs485_uart2_hw_init();
+        s_hw_ready = 1u;
+    }
 
     RS485_DE_RX();
     s_inited = 0;

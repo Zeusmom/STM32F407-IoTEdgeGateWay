@@ -684,6 +684,7 @@ static void cloud_prof_refresh(void)
     }
 }
 
+#if !APP_NET_ETH
 static void cloud_prof_pick_event(lv_event_t *e)
 {
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
@@ -693,22 +694,16 @@ static void cloud_prof_pick_event(lv_event_t *e)
     }
     cloud_prof_refresh();
 }
+#endif
 
+#if !APP_NET_ETH
 static void cloud_prof_confirm_event(lv_event_t *e)
 {
     (void)e;
-#if APP_NET_ETH
-    /* 网口版：WiFi 与以太网由板载 B1 拨码硬件互斥，巴法云档位在本固件下不可用 */
-    if (s_prof_pending != APP_CLOUD_PROFILE_RK)
-    {
-        s_prof_pending = app_cloud_get_profile();
-        cloud_prof_refresh();
-        return;
-    }
-#endif
     app_cloud_set_profile(s_prof_pending);   /* 断链重连 + 写 EEPROM（云任务执行） */
     cloud_prof_refresh();
 }
+#endif
 
 static void page_cloud_create(void)
 {
@@ -725,8 +720,14 @@ static void page_cloud_create(void)
     lv_label_set_text(s_cloud_state, "启动");
     lv_label_set_text(s_cloud_ip, app_cloud_ip());
 
-    /* 档位选择：RK3568 / 巴法云 + 确认 */
+    /* 档位选择：WiFi 版给 RK3568 / 巴法云 两档；网口版只有一条链路，不提供切换 */
     lv_obj_t *p = card_new(scr, 10, 156, 300, 44);
+#if APP_NET_ETH
+    /* 网口版：WiFi 与以太网由板载 B1 拨码硬件互斥，巴法云档位在本固件下不可用 */
+    lv_obj_t *hint = label_new(p, "巴法云不可用", FONT_S, COL_MUTED, 0, 0);
+    lv_obj_center(hint);
+    s_prof_pending = app_cloud_get_profile();
+#else
     s_prof_pending = app_cloud_get_profile();
     s_prof_btn[APP_CLOUD_PROFILE_RK]    = button_new(p, 8,   4, 92, 36, "RK3568",
                                                      cloud_prof_pick_event,
@@ -740,11 +741,6 @@ static void page_cloud_create(void)
                               LV_PART_MAIN | LV_STATE_PRESSED);
     lv_obj_t *okl = label_new(ok, "确认", FONT_S, COL_ACCENT_ON, 0, 0);
     lv_obj_center(okl);
-
-#if APP_NET_ETH
-    /* 网口版：巴法云档位置灰不可选（B1 拨码决定 PA1 给 REF_CLK，WiFi 物理断开） */
-    lv_obj_add_state(s_prof_btn[APP_CLOUD_PROFILE_BEMFA], LV_STATE_DISABLED);
-    lv_obj_set_style_opa(s_prof_btn[APP_CLOUD_PROFILE_BEMFA], LV_OPA_40, 0);
 #endif
 
     cloud_prof_refresh();
