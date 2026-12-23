@@ -1,12 +1,15 @@
 # STM32F407 IoT Edge Gateway
 
-基于 **STM32F407ZGT6 开发板** 的物联网边缘网关固件。项目使用 FreeRTOS 组织采集、界面、上云与喂狗任务，板载 I2C2 传感器组 + RS485 工业温湿度变送器（Modbus RTU 主站），通过 ESP8266 接入巴法云 MQTT，提供 LVGL 仪表盘、本地网页仪表盘、断网数据缓存、独立看门狗和带 CRC32 校验的 OTA 升级。
+基于 **STM32F407ZGT6 开发板** 的物联网边缘网关固件。项目使用 FreeRTOS 组织采集、界面、上云与喂狗任务，板载 I2C2 传感器组 + RS485 工业温湿度变送器（Modbus RTU 主站），提供 **以太网 LwIP / ESP8266 WiFi 两种上云形态**（一个宏切换），并配套 LVGL 仪表盘、本地网页仪表盘、断网数据缓存、独立看门狗和带 CRC32 校验的 OTA 升级。
 
 ## 主要功能
 
-- **多传感器采集**：AHT20（温湿度）、BMP280（气压）、BH1750（光照）、GUVA-S12SD（紫外线），500ms 采样周期。
-- **RS485 工业变送器**：板载 MAX485 接 USART2，Modbus RTU 主站读取 KTH2-R（0x0300 温度 / 0x0301 湿度），PG6 控制收发方向，超时重试、失败上报 `null`。
-- **云端通信**：ESP8266 AT 指令、USART6、MQTT 3.1.1，巴法云基础主题上下行，支持周期上报和远程命令。
+- **多传感器采集**：AHT20（温湿度）、BMP280（气压）、BH1750（光照），500ms 采样周期。
+- **RS485 工业变送器**：Modbus RTU 主站读取 KTH2-R（0x0300 温度 / 0x0301 湿度），PG6 控制收发方向，超时重试、失败上报 `null`。
+- **双形态上云**（`APP_NET_ETH` 切换）：
+  - **网口版**：LwIP 协议栈 + 板载 LAN8720A（RMII），静态 IP 直连 RK3568 边缘服务器上的 mosquitto，硬件校验和关闭、发送失败自恢复；
+  - **WiFi 版**：ESP8266 AT 指令、USART6、MQTT 3.1.1，巴法云基础主题上下行，GUI 可在「RK3568 / 巴法云」两档间切换并掉电记忆。
+- **统一主题与报文**：两个形态都使用 `edge/property` 主题与 `{"id","params"}` 结构，上位机无需区分来源。
 - **本地仪表盘**：FSMC LCD、LVGL 8，包含概览、控制、报警、云端、系统五页，触摸与按键均可操作。
 - **网页仪表盘**：`tools/web` 提供 FastAPI + WebSocket 页面，支持本地 mosquitto 与巴法云两种模式，实时曲线与远程控制。
 - **断网续传**：W25Q128 尾部 4MB 环形缓存，掉电后可继续补传。
@@ -17,17 +20,19 @@
 
 | 模块 | 接口/引脚 | 说明 |
 |---|---|---|
-| ESP8266 | USART6：PC6/PC7 | 115200 8N1，连接 2.4GHz WiFi |
+| ESP8266 | USART6：PC6/PC7 | 115200 8N1，连接 2.4GHz WiFi（仅 WiFi 版；RX 需 B1 拨码让出 PA1） |
+| 以太网 | RMII：PA1/PA2/PA7/PC1/PC4/PC5/PG11/PG13/PG14，PHY=LAN8720A | 静态 IP 直连 RK3568（仅网口版；B1 拨码 ON） |
 | AHT20 | I2C2：PB10/PB11，地址 0x38 | 板载温湿度 |
 | BMP280 | I2C2：PB10/PB11，地址 0x76/0x77 | 气压（Q24.8 定点补偿后转 Pa） |
 | BH1750 | I2C2：PB10/PB11，地址 0x23 | 光照强度 lx |
-| GUVA-S12SD | ADC1_IN14：PC4 | 紫外线指数 |
-| RS485 KTH2-R | USART2：PA2/PA3，DE=PG6，端子 P4 | P15 装 1-2、3-4 跳线；变送器需 7~30V 独立供电并与板子共地 |
+| RS485 KTH2-R | USART2：PA2/PA3，DE=PG6，端子 P4 | **仅 WiFi 版可用**；USART2 在 `bsp_rs485.c` 内自行初始化（CubeMX 中已禁用） |
 | W25Q128 | SPI1：PB3/PB4/PB5，CS=PG8 | 断网缓存和 OTA 暂存 |
-| AT24C02 | PB8/PB9 | 软件 I2C，保存触摸校准等参数 |
+| AT24C02 | PB8/PB9 | 软件 I2C，保存触摸校准、周期与云端档位 |
 | LCD | FSMC | 320×240，LVGL 五页界面 |
 | 调试串口 | USART1：PA9/PA10 | 115200 8N1 |
 | 程序烧录 | SWD：PA13/PA14 | ST-Link |
+
+**B1 拨码（关键）**：决定 PA1 归属——`ON` 给 LAN8720A 的 REF_CLK（网口可用），另一侧给 ESP8266 RX（WiFi 可用）。**以太网与 WiFi 由该拨码硬件互斥**，改形态必须同时改拨码，否则表现为「能发不能收」：MAC 能出帧，但 RX 没有时钟，`rx/irq` 恒为 0，TCP 永远连不上。
 
 **RS485 接线注意：**变送器为四线制（VCC/GND/A/B），VCC 支持 7~30V；板载 MAX485 非隔离，变送器 GND 必须与开发板 GND 共地。若通信超时，先对调 A/B 两线，不同厂家丝印定义可能相反。
 
@@ -71,18 +76,20 @@ Copy-Item App/Config/app_secrets.example.h App/Config/app_secrets.h
 然后编辑 `App/Config/app_secrets.h`，里面有两档云端配置（GUI 云端页可运行时切换，选择结果存 AT24C02）：
 
 ```c
-/* 档位 0：K1 MINI 局域网 mosquitto（上电默认） */
-#define EDGE_MQTT_HOST     "192.168.1.205"
+/* 档位 0：本地边缘服务器 mosquitto（网口版固定使用；直连时为 RK 网口A 地址） */
+#define EDGE_MQTT_HOST     "192.168.10.1"
 #define EDGE_MQTT_PORT     1883
 #define EDGE_MQTT_CLIENT   "stm32-edgegw"
 #define EDGE_MQTT_TOPIC    "edge/property"
 
-/* 档位 1：巴法云（clientId 必须是私钥 UID） */
+/* 档位 1：巴法云（仅 WiFi 版可选，clientId 必须是私钥 UID） */
 #define CLOUD_MQTT_HOST    "mqtt.bemfa.com"
 #define CLOUD_MQTT_PORT    9501
 #define CLOUD_MQTT_CLIENT  "你的巴法云私钥"
 #define CLOUD_MQTT_TOPIC   "你的MQTT主题"
 ```
+
+> WiFi 版若要连本地 mosquitto，把 `EDGE_MQTT_HOST` 改成 RK3568 的**无线**地址；网口版则保持有线侧地址（默认 `192.168.10.1`）。
 
 `App/Config/app_secrets.h` 已被 `.gitignore` 忽略。仓库中的 `app_secrets.example.h` 仅包含占位符。
 
@@ -96,6 +103,25 @@ Copy-Item App/Config/app_secrets.example.h App/Config/app_secrets.h
 4. Bootloader 使用独立的构建脚本生成。
 
 CubeMX 重新生成代码前，请启用 **Keep User Code when re-generating**。LVGL 和 cJSON 位于 `ThirdParty`，不属于 CubeMX 管理的中间件目录。
+
+### 形态切换（网口 / WiFi）
+
+一个宏决定固件形态，改完重新编译烧录即可：
+
+```c
+// App/Config/app_config.h
+#define APP_NET_ETH   1   /* 1 = 网口版（LwIP），0 = WiFi 版（ESP8266 AT） */
+```
+
+| | 网口版 `1` | WiFi 版 `0` |
+|---|---|---|
+| 上云通道 | LwIP + LAN8720A，静态 `192.168.10.2` | ESP8266 + AT 指令 |
+| 云端页 | 无档位按钮，提示「巴法云不可用」 | RK3568 / 巴法云 / 确认 |
+| RS485 | 编译排除（PA2 让位于 ETH_MDIO） | 可用 |
+| B1 拨码 | **ON**（PA1 → REF_CLK） | 拨到 ESP8266 侧 |
+| 参考体积 | 约 367KB | 约 327KB |
+
+**注意**：两种形态的差异不只是软件，`B1` 拨码必须同步切换，否则会出现「能发不能收」。
 
 ### 命令行编译（Windows）
 
@@ -193,7 +219,8 @@ python tools/ota_server.py --host 192.168.1.100 --port 9000 --file build/IoTEdge
 
 ## 使用注意
 
-- ESP8266 只能连接 2.4GHz WiFi。
+- ESP8266 只能连接 2.4GHz WiFi，且必须把 B1 拨码切到 ESP8266 一侧。
+- 以太网依赖 B1 拨码 ON（PA1 作 REF_CLK）；网口版下 RS485、远程 OTA、NTP 授时暂不可用，OTA 走 ST-Link。
 - RS485 使用前必须装 P15 的 1-2、3-4 跳线帽，P14（RS232 使能）保持断开。
 - KTH2-R 需要 7~30V 独立供电，且 GND 与开发板共地；A/B 无响应时先对调两线。
 - 任一传感器故障不会阻止其它通道独立显示和上报，对应字段自动变为 `null`。
