@@ -447,10 +447,6 @@ static void cloud_handle_cmd(const char *payload, int len)
         }
         else if (strcmp(cmd->valuestring, "ota") == 0)
         {
-#if APP_NET_ETH
-            /* 以太网版没有 AT 通道：OTA 下载需另行实现 HTTP 客户端，先用 ST-Link 烧录 */
-            log_printf("[OTA] eth build: use ST-Link\r\n");
-#else
             cJSON *host = cJSON_GetObjectItemCaseSensitive(root, "host");
             cJSON *port = cJSON_GetObjectItemCaseSensitive(root, "port");
             cJSON *size = cJSON_GetObjectItemCaseSensitive(root, "size");
@@ -486,7 +482,6 @@ static void cloud_handle_cmd(const char *payload, int len)
             {
                 log_printf("[OTA] bad cmd\r\n");
             }
-#endif /* APP_NET_ETH */
         }
         else
         {
@@ -997,6 +992,12 @@ void vCloudTask(void *pvParameters)
             cloud_cfg_save();
         }
         s_reconnect_req = 0u;  /* 以太网版只有一条通路，档位切换请求直接丢弃 */
+
+        if (app_ota_pending())   /* OTA 优先级最高：成功不返回（复位），失败继续上报 */
+        {
+            log_printf("[OTA] begin\r\n");
+            (void)app_ota_run();
+        }
 
         MX_LWIP_Process();     /* 收包 + 协议栈超时 + link 状态检测 */
         app_mqtt_step();       /* 连接/订阅/按周期上报 */

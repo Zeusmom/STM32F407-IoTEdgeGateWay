@@ -41,6 +41,176 @@ static ota_request_t s_req;
 /* 1KB 接收缓冲放静态区，避免撑爆 cloud 任务 4KB 栈 */
 static uint8_t s_rx_buf[OTA_CHUNK_SIZE];
 
+#if APP_NET_ETH
+/* ===================== 网口版传输层（lwIP raw TCP） =====================
+ * tools/ota_server.py 是裸 TCP 流服务器：连上后对端持续推送固件字节，
+ * 所以这里不需要 HTTP 报文，只把收到的数据塞进环形缓冲供主循环取用。 */
+#include "lwip.h"
+#include "lwip/tcp.h"
+#include "lwip/ip4_addr.h"
+
+#define OTA_ETH_RING_SIZE   1024u
+
+static struct tcp_pcb  *s_pcb;
+static uint8_t          s_ring[OTA_ETH_RING_SIZE];
+static volatile uint32_t s_ring_head;
+static volatile uint32_t s_ring_tail;
+static volatile uint8_t  s_connected;
+static volatile uint8_t  s_closed;
+static volatile uint8_t  s_err;
+
+static void ota_eth_close_pcb(void)
+{
+    if (s_pcb != NULL)
+    {
+        tcp_arg(s_pcb, NULL);
+        tcp_recv(s_pcb, NULL);
+        tcp_err(s_pcb, NULL);
+        (void)tcp_close(s_pcb);
+        s_pcb = NULL;
+    }
+}
+
+static void ota_eth_reset(void)
+{
+    ota_eth_close_pcb();
+    s_ring_head = 0u;
+    s_ring_tail = 0u;
+    s_connected = 0u;
+    s_closed    = 0u;
+    s_err       = 0u;
+}
+
+static err_t ota_eth_recv(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err)
+{
+    (void)arg;
+
+    if (p == NULL)                       /* 对端关闭 */
+    {
+        s_closed = 1u;
+        ota_eth_close_pcb();
+        return ERR_OK;
+    }
+    if (err != ERR_OK)
+    {
+        s_err = 1u;
+        pbuf_free(p);
+        return ERR_OK;
+    }
+
+    u16_t total = p->tot_len;
+    for (struct pbuf *q = p; q != NULL; q = q->next)
+    {
+        const uint8_t *d = (const uint8_t *)q->payload;
+        for (u16_t i = 0u; i < q->len; i++)
+        {
+            uint32_t next = (s_ring_head + 1u) % OTA_ETH_RING_SIZE;
+            if (next == s_ring_tail)      /* 主循环没跟上：丢弃并报错，宁可重试也不写脏数据 */
+            {
+                s_err = 1u;
+                break;
+            }
+            s_ring[s_ring_head] = d[i];
+            s_ring_head = next;
+        }
+    }
+    pbuf_free(p);
+    tcp_recved(pcb, total);
+    return ERR_OK;
+}
+
+static err_t ota_eth_connected(void *arg, struct tcp_pcb *pcb, err_t err)
+{
+    (void)arg;
+    (void)pcb;
+    if (err == ERR_OK)
+    {
+        s_connected = 1u;
+    }
+    else
+    {
+        s_err = 1u;
+    }
+    return ERR_OK;
+}
+
+static void ota_eth_err_cb(void *arg, err_t err)
+{
+    (void)arg;
+    (void)err;
+    s_pcb = NULL;
+    s_err = 1u;
+}
+
+static int ota_eth_open(void)
+{
+    ip4_addr_t ip;
+    uint32_t   t0;
+
+    ota_eth_reset();
+
+    if (ip4addr_aton(s_req.host, &ip) == 0)
+    {
+        log_printf("[OTA] eth bad ip\r\n");
+        return -1;
+    }
+
+    s_pcb = tcp_new();
+    if (s_pcb == NULL)
+    {
+        log_printf("[OTA] eth no pcb\r\n");
+        return -1;
+    }
+
+    tcp_arg(s_pcb, NULL);
+    tcp_recv(s_pcb, ota_eth_recv);
+    tcp_err(s_pcb, ota_eth_err_cb);
+
+    if (tcp_connect(s_pcb, &ip, s_req.port, ota_eth_connected) != ERR_OK)
+    {
+        log_printf("[OTA] eth connect call failed\r\n");
+        ota_eth_reset();
+        return -1;
+    }
+
+    t0 = (uint32_t)xTaskGetTickCount();
+    while ((s_connected == 0u) && (s_err == 0u))
+    {
+        MX_LWIP_Process();
+        if (((uint32_t)xTaskGetTickCount() - t0) > pdMS_TO_TICKS(8000u))
+        {
+            log_printf("[OTA] eth connect timeout\r\n");
+            ota_eth_reset();
+            return -1;
+        }
+        IWDG->KR = 0xAAAAu;
+        vTaskDelay(1);
+    }
+
+    if (s_err != 0u)
+    {
+        log_printf("[OTA] eth connect err\r\n");
+        ota_eth_reset();
+        return -1;
+    }
+
+    log_printf("[OTA] eth connected\r\n");
+    return 0;
+}
+
+static int ota_eth_read(uint8_t *buf, int cap)
+{
+    int n = 0;
+
+    while ((n < cap) && (s_ring_tail != s_ring_head))
+    {
+        buf[n++] = s_ring[s_ring_tail];
+        s_ring_tail = (s_ring_tail + 1u) % OTA_ETH_RING_SIZE;
+    }
+    return n;
+}
+#endif /* APP_NET_ETH */
+
 /* GUI 轮询用，只在本任务写、GUI 任务读 */
 static volatile app_ota_state_t s_ota_state = APP_OTA_IDLE;
 static volatile uint32_t s_ota_progress = 0u;
@@ -134,9 +304,13 @@ uint32_t app_ota_get_progress(void)
 
 static int ota_fail(void)
 {
+#if APP_NET_ETH
+    ota_eth_reset();
+#else
     (void)esp_cmd("AT+CIPCLOSE\r\n", "OK", 2000u);
     esp_flush();
     esp_clear_link_lost();
+#endif
     s_ota_state = APP_OTA_ERROR;
     log_printf("[OTA] failed\r\n");
     return -1;
@@ -144,7 +318,9 @@ static int ota_fail(void)
 
 int app_ota_run(void)
 {
+#if !APP_NET_ETH
     char cmd[96];
+#endif
     uint32_t sectors;
     uint32_t i;
     uint32_t got = 0u;
@@ -159,12 +335,14 @@ int app_ota_run(void)
     log_printf("[OTA] start %s:%u size=%lu\r\n",
                s_req.host, (unsigned)s_req.port, (unsigned long)s_req.size);
 
+#if !APP_NET_ETH
     /* 关闭 MQTT 连接，清掉旧数据 */
     esp_escape();
     esp_flush();
     (void)esp_cmd("AT+CIPCLOSE\r\n", "OK", 2000u);
     esp_clear_link_lost();
     esp_flush();
+#endif
 
     /* 先把元数据置 EMPTY：下载/擦除中途掉电时 Bootloader 不会误用旧 READY */
     if (meta_write(OTA_ST_EMPTY, 0u, 0u) != 0)
@@ -190,6 +368,12 @@ int app_ota_run(void)
         IWDG->KR = 0xAAAAu;
     }
 
+#if APP_NET_ETH
+    if (ota_eth_open() != 0)
+    {
+        return ota_fail();
+    }
+#else
     (void)snprintf(cmd, sizeof(cmd), "AT+CIPSTART=\"TCP\",\"%s\",%u\r\n",
                    s_req.host, (unsigned)s_req.port);
     if (esp_cmd(cmd, "OK", 10000u) != 0)
@@ -198,12 +382,22 @@ int app_ota_run(void)
         return ota_fail();
     }
     esp_clear_link_lost();
+#endif
 
     last_tick = (uint32_t)xTaskGetTickCount();
     while (got < s_req.size)
     {
         int n;
 
+#if APP_NET_ETH
+        MX_LWIP_Process();              /* 驱动 lwIP 收包（NO_SYS 轮询模式） */
+        if (s_err != 0u)
+        {
+            log_printf("[OTA] eth rx error @%lu\r\n", (unsigned long)got);
+            return ota_fail();
+        }
+        n = ota_eth_read(s_rx_buf, (int)sizeof(s_rx_buf));
+#else
         esp_process();
         if (esp_mqtt_take_overflow())
         {
@@ -212,6 +406,7 @@ int app_ota_run(void)
         }
 
         n = esp_mqtt_read_buf(s_rx_buf, (int)sizeof(s_rx_buf));
+#endif
         if (n > 0)
         {
             if (w25_write(OTA_STAGE_ADDR + got, s_rx_buf, (uint32_t)n) != W25_OK)
@@ -246,18 +441,30 @@ int app_ota_run(void)
             vTaskDelay(1);
         }
 
+#if APP_NET_ETH
+        if ((got < s_req.size) && (s_closed != 0u))
+        {
+            log_printf("[OTA] eth closed at %lu\r\n", (unsigned long)got);
+            return ota_fail();
+        }
+#else
         if ((got < s_req.size) && esp_take_link_lost())
         {
             log_printf("[OTA] link closed at %lu\r\n", (unsigned long)got);
             return ota_fail();
         }
+#endif
         IWDG->KR = 0xAAAAu;
     }
 
     crc ^= 0xFFFFFFFFu;
+#if APP_NET_ETH
+    ota_eth_reset();
+#else
     (void)esp_cmd("AT+CIPCLOSE\r\n", "OK", 2000u);
     esp_clear_link_lost();
     esp_flush();
+#endif
 
     if (crc != s_req.crc)
     {
