@@ -82,6 +82,9 @@ Copy-Item App/Config/app_secrets.example.h App/Config/app_secrets.h
 #define EDGE_MQTT_PORT     1883
 #define EDGE_MQTT_CLIENT   "stm32-edgegw"
 #define EDGE_MQTT_TOPIC    "edge/property"
+#define EDGE_MQTT_CMD_TOPIC "edge/cmd"     // 下行命令独立主题，避免上行回环
+#define EDGE_MQTT_USER     "stm32"         // broker 鉴权账号（留空/不定义则匿名）
+#define EDGE_MQTT_PASS     "你的broker密码"
 
 /* 档位 1：巴法云（仅 WiFi 版可选，clientId 必须是私钥 UID） */
 #define CLOUD_MQTT_HOST    "mqtt.bemfa.com"

@@ -68,6 +68,13 @@ static void mqtt_attempt_connect(void)
     ci.client_id  = MQTT_CLIENT_ID;
     ci.keep_alive = CLOUD_KEEPALIVE_S;
 
+    /* broker 鉴权：LwIP 在 CONNECT 报文里带上用户名/密码；
+     * app_secrets.h 没定义这两个宏时保持匿名，兼容没开鉴权的 broker。 */
+#if defined(EDGE_MQTT_USER) && defined(EDGE_MQTT_PASS)
+    ci.client_user = EDGE_MQTT_USER;
+    ci.client_pass = EDGE_MQTT_PASS;
+#endif
+
     if (ip4addr_aton(MQTT_BROKER_IP, &broker) == 0)
     {
         log_printf("[MQTT] bad broker ip\r\n");
