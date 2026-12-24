@@ -20,6 +20,8 @@
 #define EDGE_MQTT_PORT     1883
 #define EDGE_MQTT_CLIENT   "stm32-edgegw"
 #define EDGE_MQTT_TOPIC    "edge/property"
+/* 下行命令独立主题：与上行分离，避免 broker 把上行回环投递给设备自身 */
+#define EDGE_MQTT_CMD_TOPIC "edge/cmd"
 
 /* ---- 云端档位 1：巴法云（外网直连，clientId 必须是私钥 UID） ----
  * 服务器 mqtt.bemfa.com:9501（普通 TCP），username/password 留空，
