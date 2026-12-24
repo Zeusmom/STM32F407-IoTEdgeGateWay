@@ -51,7 +51,7 @@ IoTEdgeGateway/
 │  └─ Gui/              LVGL 页面
 ├─ BSP/
 │  ├─ System/           GPIO、UART、IWDG
-│  ├─ Sensors/          AHT20、BMP280、BH1750、GUVA-S12SD、RS485/KTH2-R
+│  ├─ Sensors/          AHT20、BMP280、BH1750、RS485/KTH2-R（网口版 RS485 不编译）
 │  ├─ Connectivity/     ESP8266
 │  ├─ Display/          LCD、触摸
 │  └─ Storage/          W25Q、AT24C02、外部 SRAM
@@ -188,7 +188,7 @@ powershell.exe -ExecutionPolicy Bypass -File Bootloader/build_boot.ps1
 {"cmd":"interval","value":30}
 ```
 
-巴法云免费套餐存在上报频率限制，默认上报周期为 10 秒，可通过 `interval` 在 10～300 秒之间调整。板内采样周期为 500ms，只影响 LCD 与报警响应，不影响云端上报节奏。
+默认上报周期为 2 秒（`CLOUD_PUB_MS_DEFAULT=2000`），可通过 `interval` 在 1～300 秒之间调整；巴法云免费套餐有频率限制，连巴法云时建议设到 10 秒以上。板内采样周期为 500ms，只影响 LCD 与报警响应，不影响云端上报节奏。
 
 ## 网页仪表盘
 
