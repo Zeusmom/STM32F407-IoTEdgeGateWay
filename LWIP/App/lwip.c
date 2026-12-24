@@ -28,6 +28,7 @@
 #include "ethernetif.h"
 
 /* USER CODE BEGIN 0 */
+#include "app_config.h"
 
 /* USER CODE END 0 */
 /* Private function prototypes -----------------------------------------------*/
@@ -74,6 +75,24 @@ void MX_LWIP_Init(void)
   GATEWAY_ADDRESS[3] = 1;
 
 /* USER CODE BEGIN IP_ADDRESSES */
+  /* 静态地址统一取自 app_config.h 的 NET_* 宏，改网段只改一处 */
+  {
+    static const char *const cfg_addr[] = { NET_LOCAL_IP, NET_NETMASK, NET_GATEWAY_IP };
+    uint8_t *const dst_addr[] = { IP_ADDRESS, NETMASK_ADDRESS, GATEWAY_ADDRESS };
+    ip4_addr_t parsed;
+
+    for (uint8_t i = 0u; i < 3u; i++)
+    {
+      if (ip4addr_aton(cfg_addr[i], &parsed) == 0)
+      {
+        continue;  /* 宏写错时保留 CubeMX 生成的默认值 */
+      }
+      dst_addr[i][0] = (uint8_t)ip4_addr1(&parsed);
+      dst_addr[i][1] = (uint8_t)ip4_addr2(&parsed);
+      dst_addr[i][2] = (uint8_t)ip4_addr3(&parsed);
+      dst_addr[i][3] = (uint8_t)ip4_addr4(&parsed);
+    }
+  }
 /* USER CODE END IP_ADDRESSES */
 
   /* Initialize the LwIP stack without RTOS */
