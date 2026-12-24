@@ -30,7 +30,8 @@
 #define MQTT_BROKER_IP      EDGE_MQTT_HOST
 #define MQTT_BROKER_PORT    EDGE_MQTT_PORT
 #define MQTT_CLIENT_ID      "stm32-edgegw-eth"   /* 不能与网关自身 clientId 重名 */
-#define MQTT_TOPIC          EDGE_MQTT_TOPIC      /* 上下行同一基础主题（与 RK 网关一致） */
+#define MQTT_TOPIC          EDGE_MQTT_TOPIC      /* 上行：只发布，不订阅，避免回环 */
+#define MQTT_TOPIC_CMD      EDGE_MQTT_CMD_TOPIC  /* 下行：只订阅命令 */
 #define MQTT_RECONNECT_MS   5000u
 #define MQTT_RX_MAX         160u                 /* 下行命令缓冲（interval/led/beep） */
 
@@ -114,9 +115,9 @@ static void mqtt_conn_cb(mqtt_client_t *client, void *arg, mqtt_connection_statu
         s_rx_len = 0;
         log_printf("[MQTT] connected\r\n");
 
-        /* 注册下行数据处理，再订阅基础主题（QoS0，避免保留重传状态） */
+        /* 注册下行数据处理，再订阅命令主题（QoS0，避免保留重传状态） */
         mqtt_set_inpub_callback(client, mqtt_inpub_cb, mqtt_data_cb, NULL);
-        err_t err = mqtt_subscribe(client, MQTT_TOPIC, 0, mqtt_sub_req_cb, NULL);
+        err_t err = mqtt_subscribe(client, MQTT_TOPIC_CMD, 0, mqtt_sub_req_cb, NULL);
         if (err != ERR_OK)
         {
             log_printf("[MQTT] subscribe send failed err=%d\r\n", (int)err);
@@ -139,7 +140,7 @@ static void mqtt_sub_req_cb(void *arg, err_t err)
     (void)arg;
     if (err == ERR_OK)
     {
-        log_printf("[MQTT] subscribed \"%s\"\r\n", MQTT_TOPIC);
+        log_printf("[MQTT] subscribed \"%s\"\r\n", MQTT_TOPIC_CMD);
     }
     else
     {
