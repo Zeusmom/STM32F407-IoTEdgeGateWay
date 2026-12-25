@@ -102,14 +102,14 @@
  *  - PBUF_POOL_BUFSIZE: 显式声明 1500（满帧能力）
  *  - LWIP_TCP: Step15b 重开（MQTT 基于 TCP），配套收紧 TCP 池参数
  */
-#define PBUF_POOL_SIZE      8
+#define PBUF_POOL_SIZE      16
 #define PBUF_POOL_BUFSIZE   1500
 #define LWIP_TCP            1
 /* TCP 收紧：本工程只有 1 条 MQTT 出站连接，无监听服务 */
 #define MEMP_NUM_TCP_PCB    4       /* MQTT 重连/OTA 临时连接留余量 */
-#define MEMP_NUM_TCP_SEG    32
+#define MEMP_NUM_TCP_SEG    64
 #define TCP_SND_BUF         4096
-#define TCP_WND             4096
+#define TCP_WND             16384
 #define LWIP_MQTT           1       /* Step15b：启用官方 mqtt.c 客户端 */
 /* 下行缓冲：默认 128 装不下「topic 13B + 115B 自身回显报文」，
  * 会触发 mqtt.c:683 的 msg_idx 断言并把载荷截断，这里放大到 256 */
