@@ -22,6 +22,8 @@
 #include "app_msg.h"
 #include "app_pack.h"
 #include "app_offline.h"
+#include "bsp_gpio.h"
+#include "cJSON.h"
 #include "bsp_uart.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -33,6 +35,7 @@
 #define MQTT_CLIENT_ID      "stm32-edgegw-eth"   /* 不能与网关自身 clientId 重名 */
 #define MQTT_TOPIC          EDGE_MQTT_TOPIC      /* 上行：只发布，不订阅，避免回环 */
 #define MQTT_TOPIC_CMD      EDGE_MQTT_CMD_TOPIC  /* 下行：只订阅命令 */
+#define MQTT_TOPIC_ACK      EDGE_MQTT_ACK_TOPIC
 #define MQTT_RECONNECT_MS   5000u
 #define MQTT_RX_MAX         160u                 /* 下行命令缓冲（interval/led/beep） */
 
@@ -57,6 +60,7 @@ static void mqtt_conn_cb(mqtt_client_t *client, void *arg, mqtt_connection_statu
 static void mqtt_inpub_cb(void *arg, const char *topic, u32_t tot_len);
 static void mqtt_data_cb(void *arg, const u8_t *data, u16_t len, u8_t flags);
 static void mqtt_sub_req_cb(void *arg, err_t err);
+static void mqtt_ack_command(const char *payload, int len);
 
 /* ---------------------------- 发起连接 ------------------------------------ */
 static void mqtt_attempt_connect(void)
@@ -159,6 +163,68 @@ static void mqtt_sub_req_cb(void *arg, err_t err)
     }
 }
 
+/* 命令由本任务执行；随后在独立 ACK 主题回传实际 GPIO/周期状态。 */
+static void mqtt_ack_command(const char *payload, int len)
+{
+    cJSON *root = cJSON_ParseWithLength(payload, (size_t)len);
+    cJSON *id, *cmd, *val, *ack, *state;
+    char *printed;
+    if (root == NULL) return;
+    id = cJSON_GetObjectItemCaseSensitive(root, "cmd_id");
+    cmd = cJSON_GetObjectItemCaseSensitive(root, "cmd");
+    val = cJSON_GetObjectItemCaseSensitive(root, "val");
+    if (!cJSON_IsNumber(id) || id->valuedouble < 1 || id->valuedouble > 2147483647 ||
+        !cJSON_IsString(cmd) || cmd->valuestring == NULL)
+    {
+        cJSON_Delete(root);
+        return; /* 老命令仍执行，但没有 cmd_id 就没有 ACK */
+    }
+
+    const char *name = cmd->valuestring;
+    int supported = (strcmp(name, "led") == 0 || strcmp(name, "beep") == 0 ||
+                     strcmp(name, "interval") == 0 || strcmp(name, "ota") == 0 ||
+                     strcmp(name, "mem") == 0);
+    int valid = supported &&
+        ((strcmp(name, "interval") != 0) ||
+         (cJSON_IsNumber(val) && val->valueint >= 1 && val->valueint <= 300));
+    if ((strcmp(name, "led") == 0 || strcmp(name, "beep") == 0) &&
+        val != NULL && !cJSON_IsNumber(val) && !cJSON_IsBool(val))
+        valid = 0;
+    if (valid) app_cloud_handle_payload(payload, len);
+
+    ack = cJSON_CreateObject();
+    state = cJSON_CreateObject();
+    if (ack != NULL && state != NULL)
+    {
+        cJSON_AddNumberToObject(ack, "cmd_id", id->valueint);
+        cJSON_AddStringToObject(ack, "status",
+                                valid ? (strcmp(name, "ota") == 0 ? "accepted" : "executed") : "rejected");
+        cJSON_AddStringToObject(ack, "cmd", name);
+        if (strcmp(name, "led") == 0) cJSON_AddNumberToObject(state, "led", LED0_IS_ON() ? 1 : 0);
+        if (strcmp(name, "beep") == 0) cJSON_AddNumberToObject(state, "beep", BEEP_IS_ON() ? 1 : 0);
+        cJSON_AddNumberToObject(state, "interval", app_cloud_get_pub_interval_s());
+        cJSON_AddItemToObject(ack, "state", state);
+        printed = cJSON_PrintUnformatted(ack);
+        if (printed != NULL)
+        {
+            int n = (int)strlen(printed);
+            if (n < 160 &&
+                mqtt_publish(s_client, MQTT_TOPIC_ACK, printed, (u16_t)n,
+                             1, 0, NULL, NULL) != ERR_OK)
+                log_printf("[ACK] publish failed cmd_id=%ld\r\n", (long)id->valueint);
+            cJSON_free(printed);
+        }
+        else cJSON_Delete(state);
+        cJSON_Delete(ack);
+    }
+    else
+    {
+        if (state != NULL) cJSON_Delete(state);
+        if (ack != NULL) cJSON_Delete(ack);
+    }
+    cJSON_Delete(root);
+}
+
 /* ---------------------------- 下行数据回调 -------------------------------- */
 static void mqtt_inpub_cb(void *arg, const char *topic, u32_t tot_len)
 {
@@ -186,7 +252,7 @@ static void mqtt_data_cb(void *arg, const u8_t *data, u16_t len, u8_t flags)
     {
         s_rx[s_rx_len] = '\0';
         log_printf("[CLOUD] rx %uB: %s\r\n", (unsigned)s_rx_len, s_rx);
-        app_cloud_handle_payload(s_rx, (int)s_rx_len);
+        mqtt_ack_command(s_rx, (int)s_rx_len);
         s_rx_len = 0;
     }
 }

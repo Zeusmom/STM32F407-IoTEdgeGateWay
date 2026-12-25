@@ -41,6 +41,9 @@
 #define CLOUD_PROFILE_COUNT   2u
 
 #define CLOUD_KEEPALIVE_S     30u
+#ifndef EDGE_MQTT_ACK_TOPIC
+#define EDGE_MQTT_ACK_TOPIC   "edge/ack"
+#endif
 /* 巴法云只路由控制台创建的基础主题：发到 "主题/up" 的消息不会投递给任何订阅者
  * （2026-12-17 实测，连订阅 "主题/up" 的客户端也收不到），故上下行统一用基础主题。
  * 本地 mosquitto 两种路径都支持，Python 侧同时订阅两处，互不影响。 */

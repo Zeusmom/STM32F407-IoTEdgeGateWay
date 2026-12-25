@@ -22,6 +22,7 @@
 #define EDGE_MQTT_TOPIC    "edge/property"
 /* 下行命令独立主题：与上行分离，避免 broker 把上行回环投递给设备自身 */
 #define EDGE_MQTT_CMD_TOPIC "edge/cmd"
+#define EDGE_MQTT_ACK_TOPIC "edge/ack"
 /* broker 鉴权（板上 mosquitto 用 mosquitto_passwd 建该账号，ACL 限主题）；
  * 留空则匿名连接，适用于没开鉴权的本地 broker */
 #define EDGE_MQTT_USER     "stm32"
