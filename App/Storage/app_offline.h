@@ -15,6 +15,7 @@ extern "C" {
 
 /* 上电扫描 W25Q，重建读写指针与待补传数量（仅 cloud 任务调用） */
 void offline_cache_init(void);
+uint32_t offline_cache_capacity(void);
 
 /* 追加一条 JSON：0=成功；-1=参数/硬件错误；-2=缓存已满（丢弃新数据） */
 int offline_cache_push(const char *json, int len);

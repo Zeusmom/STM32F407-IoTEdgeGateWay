@@ -15,6 +15,7 @@ extern "C" {
 
 /* 非阻塞状态机 tick：云任务里每次 MX_LWIP_Process() 之后调一次 */
 void app_mqtt_step(uint8_t link_up);
+void app_mqtt_note_sync(int success);
 
 /* 1 = MQTT 已连接（CONNACK 已收到），供云状态显示用 */
 uint8_t app_mqtt_is_online(void);

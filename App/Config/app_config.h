@@ -41,6 +41,10 @@
 #define CLOUD_PROFILE_COUNT   2u
 
 #define CLOUD_KEEPALIVE_S     30u
+#define APP_FW_VERSION "v0.9"
+#ifndef EDGE_MQTT_DIAG_TOPIC
+#define EDGE_MQTT_DIAG_TOPIC "edge/diag"
+#endif
 #ifndef EDGE_MQTT_ACK_TOPIC
 #define EDGE_MQTT_ACK_TOPIC   "edge/ack"
 #endif

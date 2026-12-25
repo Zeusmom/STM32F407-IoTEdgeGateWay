@@ -16,6 +16,8 @@
 #if APP_NET_ETH          /* 以太网通道关闭时不参与编译（WiFi 版走 app_cloud.c 的 AT 状态机） */
 
 #include "app_mqtt.h"
+#include "app_tasks.h"
+#include <stdio.h>
 #include "app_cloud.h"
 #include "lwip/apps/mqtt.h"
 #include "lwip/inet.h"
@@ -55,6 +57,8 @@ static uint32_t            s_last_seq = 0;
 static char                s_json[APP_PACK_JSON_SIZE];
 static char                s_rx[MQTT_RX_MAX];
 static uint16_t            s_rx_len = 0;
+static uint32_t connections, diag_tick, uptime_s, sync_s;
+static int sync_ok = -1, synced;
 
 static void mqtt_conn_cb(mqtt_client_t *client, void *arg, mqtt_connection_status_t status);
 static void mqtt_inpub_cb(void *arg, const char *topic, u32_t tot_len);
@@ -127,6 +131,8 @@ static void mqtt_conn_cb(mqtt_client_t *client, void *arg, mqtt_connection_statu
     if (status == MQTT_CONNECT_ACCEPTED)
     {
         s_state = MQTT_ST_CONNECTED;
+        ++connections;
+        diag_tick = xTaskGetTickCount() - pdMS_TO_TICKS(10000);
         s_rx_len = 0;
         log_printf("[MQTT] connected\r\n");
 
@@ -299,6 +305,44 @@ static void replay_step(uint32_t now)
         s_replay = TX_WAIT;
 }
 
+void app_mqtt_note_sync(int success)
+{
+    sync_ok = success;
+    if (success) { sync_s = uptime_s; synced = 1; }
+}
+
+/* QoS0 非保留快照，不落盘。云任务持续累积秒数，跨 tick 回绕。 */
+static void diag_step(uint32_t now)
+{
+    static uint32_t anchor;
+    static char buf[640];
+    uint32_t elapsed = (now - anchor) / configTICK_RATE_HZ;
+    anchor += elapsed * configTICK_RATE_HZ;
+    uptime_s += elapsed;
+    if (s_state != MQTT_ST_CONNECTED || now - diag_tick < pdMS_TO_TICKS(10000)) return;
+    diag_tick = now;
+    sensor_msg_t m;
+    uint32_t seq = 0;
+    int valid = app_sensor_fetch_latest(&m, &seq, NULL) &&
+                now - m.tick_ms < pdMS_TO_TICKS(3000);
+    buf[0] = '{';
+    int n = app_tasks_diag_json(buf+1, sizeof(buf)-1);
+    if (n <= 0) return;
+    ++n;
+    int len = snprintf(buf+n, sizeof(buf)-n,
+        ",\"fw\":\"%s\",\"uptime_s\":%lu,\"interval\":%u,\"cache\":%lu,"
+        "\"capacity\":%lu,\"dropped\":%lu,\"reconnects\":%lu,"
+        "\"sync_ok\":%d,\"sync_age_s\":%ld,\"aht20\":%d,\"bmp280\":%d,\"bh1750\":%d}",
+        APP_FW_VERSION, (unsigned long)uptime_s, (unsigned)app_cloud_get_pub_interval_s(),
+        (unsigned long)offline_cache_count(), (unsigned long)offline_cache_capacity(),
+        (unsigned long)offline_cache_dropped(), (unsigned long)(connections-1),
+        sync_ok, synced ? (long)(uptime_s-sync_s) : -1L,
+        valid ? m.valid : -1, valid ? m.press_valid : -1, valid ? m.lux_valid : -1);
+    if (len <= 0 || (size_t)len >= sizeof(buf)-n ||
+        mqtt_publish(s_client, EDGE_MQTT_DIAG_TOPIC, buf, (u16_t)(n+len), 0, 0, NULL, NULL) != ERR_OK)
+        log_printf("[DIAG] skipped\r\n");
+}
+
 void app_mqtt_step(uint8_t link_up)
 {
     uint32_t now = (uint32_t)xTaskGetTickCount();
@@ -335,6 +379,7 @@ void app_mqtt_step(uint8_t link_up)
         }
     }
     replay_step(now);
+    diag_step(now);
     if (link_up && s_state == MQTT_ST_DISCONNECTED &&
         now - s_last_attempt_tick >= pdMS_TO_TICKS(MQTT_RECONNECT_MS))
         mqtt_attempt_connect();

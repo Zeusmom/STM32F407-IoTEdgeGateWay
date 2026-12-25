@@ -1030,7 +1030,7 @@ void vCloudTask(void *pvParameters)
                 {
                     s_ntp_once = 1u;
                     s_last_ntp = t;
-                    (void)app_sntp_sync();
+                    app_mqtt_note_sync(app_sntp_sync() == 0);
                 }
             }
         }

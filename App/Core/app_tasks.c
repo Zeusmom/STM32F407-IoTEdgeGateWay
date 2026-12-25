@@ -7,6 +7,7 @@
   ******************************************************************************
   */
 #include "app_tasks.h"
+#include <stdio.h>
 #include "bsp_gpio.h"
 #include "bsp_uart.h"
 #include "bsp_bh1750.h"
@@ -571,15 +572,25 @@ static void vSensorTask(void *pvParameters)
 /* ============================ GUI 任务（Step11） ========================== */
 /* 由任意任务登记，GUI 任务在下一轮统一读取 LVGL 内存状态；重复请求可合并 */
 static volatile uint8_t s_gui_mem_req;
+static uint32_t lv_total, lv_free, lv_tick;
+static const char *reset_cause = "unknown";
 
 static void gui_process_mem_request(void)
 {
     lv_mem_monitor_t mon;
 
-    if (s_gui_mem_req == 0u) return;
+    uint8_t requested = s_gui_mem_req;
+    uint32_t now = xTaskGetTickCount();
+    if (!requested && lv_total && now - lv_tick < pdMS_TO_TICKS(5000)) return;
     s_gui_mem_req = 0u;
 
     lv_mem_monitor(&mon);
+    taskENTER_CRITICAL();
+    lv_total = mon.total_size;
+    lv_free = mon.free_size;
+    lv_tick = now;
+    taskEXIT_CRITICAL();
+    if (!requested) return;
     log_printf("[MEM] LVGL total=%lu free=%lu max_used=%lu frag=%u%%\r\n",
                (unsigned long)mon.total_size,
                (unsigned long)mon.free_size,
@@ -760,6 +771,33 @@ static const app_task_def_t s_task_table[] =
 
 static TaskHandle_t s_task_handles[sizeof(s_task_table) / sizeof(s_task_table[0])];
 
+/* 返回 JSON 成员列表。只在 GUI 任务中遍历 LVGL 分配器。 */
+int app_tasks_diag_json(char *buf, size_t cap)
+{
+    taskENTER_CRITICAL();
+    unsigned total = lv_total, free_bytes = lv_free;
+    uint32_t tick = lv_tick;
+    taskEXIT_CRITICAL();
+    if (xTaskGetTickCount() - tick > pdMS_TO_TICKS(15000)) total = free_bytes = 0;
+    int n = snprintf(buf, cap, "\"reset\":\"%s\",\"heap_total\":%u,\"heap_free\":%u,"
+                     "\"heap_min\":%u,\"lv_total\":%u,\"lv_free\":%u,\"stack_words\":{",
+                     reset_cause, (unsigned)configTOTAL_HEAP_SIZE, (unsigned)xPortGetFreeHeapSize(),
+                     (unsigned)xPortGetMinimumEverFreeHeapSize(), total, free_bytes);
+    if (n <= 0 || (size_t)n >= cap) return -1;
+    for (unsigned i = 0; i < sizeof(s_task_table)/sizeof(s_task_table[0]); ++i)
+    {
+        if (!s_task_handles[i]) return -1;
+        int len = snprintf(buf+n, cap-n, "%s\"%s\":%u", i ? "," : "", s_task_table[i].name,
+                           (unsigned)uxTaskGetStackHighWaterMark(s_task_handles[i]));
+        if (len <= 0 || (size_t)len >= cap-n) return -1;
+        n += len;
+    }
+    if ((size_t)n + 2 > cap) return -1;
+    buf[n++] = '}';
+    buf[n] = 0;
+    return n;
+}
+
 /* 复位原因诊断：区分看门狗 / 掉电 / 软件复位，复位标志读后必须清零，
  * 否则下次上电仍会显示上一次的原因 */
 static void log_reset_cause(void)
@@ -770,12 +808,13 @@ static void log_reset_cause(void)
     if ((csr & RCC_CSR_IWDGRSTF) != 0u)       { cause = "IWDG watchdog"; }
     else if ((csr & RCC_CSR_WWDGRSTF) != 0u)  { cause = "WWDG watchdog"; }
     else if ((csr & RCC_CSR_SFTRSTF) != 0u)   { cause = "software"; }
-    else if ((csr & RCC_CSR_BORRSTF) != 0u)   { cause = "brownout"; }
     else if ((csr & RCC_CSR_PORRSTF) != 0u)   { cause = "power-on"; }
+    else if ((csr & RCC_CSR_BORRSTF) != 0u)   { cause = "brownout"; }
     else if ((csr & RCC_CSR_PINRSTF) != 0u)   { cause = "NRST pin"; }
     else                                      { cause = "unknown"; }
 
     log_printf("[RST] cause=%s (csr=0x%08lX)\r\n", cause, (unsigned long)csr);
+    reset_cause = cause;
     __HAL_RCC_CLEAR_RESET_FLAGS();
 }
 

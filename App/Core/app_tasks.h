@@ -20,6 +20,7 @@ void app_tasks_create(void);
 
 /* 内存审计：立即打印 FreeRTOS 堆/任务栈；LVGL 堆仅登记请求，由 GUI 任务打印 */
 void app_tasks_log_mem(void);
+int app_tasks_diag_json(char *buf, size_t cap);
 
 /* LVGL 时间基准：TIM7 1ms 中断回调调用（内部 lv_tick_inc(1)，中断安全） */
 void app_lvgl_tick_1ms(void);

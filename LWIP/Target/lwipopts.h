@@ -114,6 +114,7 @@
 /* 下行缓冲：默认 128 装不下「topic 13B + 115B 自身回显报文」，
  * 会触发 mqtt.c:683 的 msg_idx 断言并把载荷截断，这里放大到 256 */
 #define MQTT_VAR_HEADER_BUFFER_LEN 256
+#define MQTT_OUTPUT_RINGBUF_SIZE 1024 /* edge/diag + 实时帧；必须为 2 的幂 */
 /* 定时器池：默认 3 个，MQTT pcb + MQTT 周期定时器 + OTA 临时 pcb 建链那刻会占满，
  * 启动时打出 "MEMP_SYS_TIMEOUT is empty" 断言，放大到 8 */
 #define MEMP_NUM_SYS_TIMEOUT 12

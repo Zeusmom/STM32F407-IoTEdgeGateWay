@@ -280,6 +280,8 @@ int offline_cache_pop(void)
     return oc_invalidate_read();
 }
 
+uint32_t offline_cache_capacity(void) { return OC_SLOTS; }
+
 uint32_t offline_cache_count(void)
 {
     return s_count;

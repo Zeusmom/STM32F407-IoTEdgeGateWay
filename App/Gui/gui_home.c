@@ -759,7 +759,7 @@ static void page_system_create(void)
     s_sys_cache = row_value(c, 50, "缓存");
     s_sys_ota   = row_value(c, 74, "升级");
 
-    lv_label_set_text(s_sys_fw, "v0.8");
+    lv_label_set_text(s_sys_fw, APP_FW_VERSION);
     lv_label_set_text(s_sys_up, "00:00:00");
     lv_label_set_text(s_sys_cache, "0 / 0");
     lv_label_set_text(s_sys_ota, "空闲");
