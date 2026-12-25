@@ -142,3 +142,11 @@ int boot_flash_write(uint32_t addr, const uint8_t *buf, uint32_t len)
     flash_lock();
     return 0;
 }
+
+int boot_flash_read(uint32_t addr, uint8_t *buf, uint32_t len)
+{
+    uint32_t i;
+    if (!buf || addr < 0x08010000u || addr >= 0x08100000u || len > 0x08100000u - addr) return -1;
+    for (i = 0u; i < len; ++i) buf[i] = *(volatile uint8_t *)(addr + i);
+    return 0;
+}

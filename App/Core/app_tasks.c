@@ -7,6 +7,7 @@
   ******************************************************************************
   */
 #include "app_tasks.h"
+#include "app_ota.h"
 #include <stdio.h>
 #include "bsp_gpio.h"
 #include "bsp_uart.h"
@@ -745,6 +746,7 @@ static void vWatchdogTask(void *pvParameters)
     for (;;)
     {
         probe_inc(PROBE_WDG);
+        if (app_ota_trial_expired()) NVIC_SystemReset();
         bsp_iwdg_refresh();
         vTaskDelay(pdMS_TO_TICKS(1000));
     }

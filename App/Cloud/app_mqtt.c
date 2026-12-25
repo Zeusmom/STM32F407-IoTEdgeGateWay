@@ -16,6 +16,7 @@
 #if APP_NET_ETH          /* 以太网通道关闭时不参与编译（WiFi 版走 app_cloud.c 的 AT 状态机） */
 
 #include "app_mqtt.h"
+#include "app_ota.h"
 #include "app_tasks.h"
 #include <stdio.h>
 #include "app_cloud.h"
@@ -196,7 +197,9 @@ static void mqtt_ack_command(const char *payload, int len)
     if ((strcmp(name, "led") == 0 || strcmp(name, "beep") == 0) &&
         val != NULL && !cJSON_IsNumber(val) && !cJSON_IsBool(val))
         valid = 0;
+    if (strcmp(name, "ota") == 0 && app_ota_pending()) valid = 0;
     if (valid) app_cloud_handle_payload(payload, len);
+    if (strcmp(name, "ota") == 0 && !app_ota_pending()) valid = 0;
 
     ack = cJSON_CreateObject();
     state = cJSON_CreateObject();
@@ -341,6 +344,8 @@ static void diag_step(uint32_t now)
     if (len <= 0 || (size_t)len >= sizeof(buf)-n ||
         mqtt_publish(s_client, EDGE_MQTT_DIAG_TOPIC, buf, (u16_t)(n+len), 0, 0, NULL, NULL) != ERR_OK)
         log_printf("[DIAG] skipped\r\n");
+    else if (valid)
+        app_ota_confirm_boot();
 }
 
 void app_mqtt_step(uint8_t link_up)

@@ -11,5 +11,6 @@
 
 int boot_flash_erase_app(void);
 int boot_flash_write(uint32_t addr, const uint8_t *buf, uint32_t len);
+int boot_flash_read(uint32_t addr, uint8_t *buf, uint32_t len);
 
 #endif /* BOOT_FLASH_H */

@@ -30,5 +30,9 @@ int app_ota_pending(void);
 /* 执行 OTA：关闭 MQTT、预擦除暂存区、TCP 下载、校验、写 READY、复位。
  * 成功不返回；失败返回 -1，由云端状态机重新连接。 */
 int app_ota_run(void);
+void app_ota_boot_init(void);
+int app_ota_trial_expired(void);
+/* 新固件稳定运行后确认启动；旧固件/已完成升级时无操作。 */
+void app_ota_confirm_boot(void);
 
 #endif /* APP_OTA_H */

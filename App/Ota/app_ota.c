@@ -220,53 +220,48 @@ static int ota_eth_read(uint8_t *buf, int cap)
 static volatile app_ota_state_t s_ota_state = APP_OTA_IDLE;
 static volatile uint32_t s_ota_progress = 0u;
 
-static int meta_valid(const ota_meta_t *m)
+#define meta_read w25_read
+#define meta_program w25_write
+#define meta_erase w25_erase_sector
+#include "ota_journal.h"
+
+static volatile uint8_t trial;
+
+void app_ota_boot_init(void)
 {
-    if (m->magic != OTA_META_MAGIC)
-    {
-        return 0;
-    }
-    return (m->hdr_crc == ota_crc32_calc((const uint8_t *)m, offsetof(ota_meta_t, hdr_crc))) ? 1 : 0;
+    ota_journal_t j;
+    trial = ota_load(&j) || j.current.state == OTA_ST_TESTING;
+    if (trial) log_printf("[OTA] waiting for boot confirmation\r\n");
 }
 
-static uint32_t meta_max_seq(void)
+int app_ota_trial_expired(void)
 {
-    ota_meta_t a;
-    ota_meta_t b;
-    uint32_t seq = 0u;
-
-    if ((w25_read(OTA_META_A_ADDR, (uint8_t *)&a, sizeof(a)) == W25_OK) && meta_valid(&a) && (a.seq > seq))
-    {
-        seq = a.seq;
-    }
-    if ((w25_read(OTA_META_B_ADDR, (uint8_t *)&b, sizeof(b)) == W25_OK) && meta_valid(&b) && (b.seq > seq))
-    {
-        seq = b.seq;
-    }
-    return seq;
+    return trial && xTaskGetTickCount() >= pdMS_TO_TICKS(90000u);
 }
 
 static int meta_write(uint32_t state, uint32_t size, uint32_t crc)
 {
-    ota_meta_t m;
+    ota_journal_t j;
+    if (ota_load(&j) || j.current.state == OTA_ST_TESTING) return -1;
+    j.current.fw_size = size;
+    j.current.fw_crc = crc;
+    j.current.backup_size = j.current.backup_crc = 0;
+    return ota_commit(&j, state);
+}
 
-    memset(&m, 0, sizeof(m));
-    m.magic = OTA_META_MAGIC;
-    m.seq = meta_max_seq() + 1u;
-    m.state = state;
-    m.fw_size = size;
-    m.fw_crc = crc;
-    m.hdr_crc = ota_crc32_calc((const uint8_t *)&m, offsetof(ota_meta_t, hdr_crc));
-
-    if (w25_erase_sector(OTA_META_A_ADDR) != W25_OK) return -1;
-    if (w25_erase_sector(OTA_META_B_ADDR) != W25_OK) return -1;
-    if (w25_write(OTA_META_A_ADDR, (const uint8_t *)&m, sizeof(m)) != W25_OK) return -1;
-    if (w25_write(OTA_META_B_ADDR, (const uint8_t *)&m, sizeof(m)) != W25_OK) return -1;
-    return 0;
+void app_ota_confirm_boot(void)
+{
+    ota_journal_t j;
+    if (!trial || xTaskGetTickCount() < pdMS_TO_TICKS(20000u) ||
+        app_ota_trial_expired() || ota_load(&j)) return;
+    if (j.current.state == OTA_ST_TESTING && ota_commit(&j, OTA_ST_CONFIRMED)) return;
+    trial = 0;
+    if (j.current.state == OTA_ST_CONFIRMED) log_printf("[OTA] boot confirmed\r\n");
 }
 
 void app_ota_request(const char *host, uint16_t port, uint32_t size, uint32_t crc)
 {
+    if (trial || s_req.pending || s_ota_state == APP_OTA_DOWNLOAD) return;
     if ((host == NULL) || (strlen(host) == 0u) || (strlen(host) >= sizeof(s_req.host)))
     {
         log_printf("[OTA] bad host\r\n");

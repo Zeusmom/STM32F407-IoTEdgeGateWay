@@ -32,14 +32,17 @@ static void boot_wait_short(void)
     }
 }
 
+static int spi_failed;
 static uint8_t spi_xfer(uint8_t b)
 {
+    if (spi_failed) return 0xFFu;
     uint32_t guard = 0u;
 
     while ((SPI1->SR & SPI_SR_TXE) == 0u)
     {
         if (++guard > 1000000u)
         {
+            spi_failed = 1;
             return 0xFFu;
         }
     }
@@ -50,6 +53,7 @@ static uint8_t spi_xfer(uint8_t b)
     {
         if (++guard > 1000000u)
         {
+            spi_failed = 1;
             return 0xFFu;
         }
     }
@@ -81,6 +85,7 @@ static int wait_busy(void)
         (void)spi_xfer(CMD_READ_STATUS1);
         sr = spi_xfer(0xFFu);
         CS_HIGH();
+        if (spi_failed) return -1;
 
         if ((sr & 0x01u) == 0u)
         {
@@ -128,6 +133,7 @@ int boot_w25q_read(uint32_t addr, uint8_t *buf, uint32_t len)
         return -1;
     }
 
+    if (wait_busy()) return -1;
     CS_LOW();
     (void)spi_xfer(CMD_READ_DATA);
     send_addr(addr);
@@ -136,7 +142,7 @@ int boot_w25q_read(uint32_t addr, uint8_t *buf, uint32_t len)
         buf[i] = spi_xfer(0xFFu);
     }
     CS_HIGH();
-    return 0;
+    return spi_failed ? -1 : 0;
 }
 
 int boot_w25q_write(uint32_t addr, const uint8_t *buf, uint32_t len)

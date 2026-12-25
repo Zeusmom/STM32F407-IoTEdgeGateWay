@@ -973,6 +973,7 @@ const char *app_cloud_topic(void)
 void vCloudTask(void *pvParameters)
 {
     (void)pvParameters;
+    app_ota_boot_init();
 
 #if APP_NET_ETH
     /* ===== 以太网（LwIP raw API / NO_SYS=1）：协议栈由本任务独占 ===== */
@@ -1070,6 +1071,7 @@ void vCloudTask(void *pvParameters)
     for (;;)
     {
         probe_inc(9u);   /* cloud 任务探针（BKP9R） */
+        if (s_state == ST_ONLINE) app_ota_confirm_boot();
 
         /* GUI 改档 / 改周期后置位：EEPROM 落盘与断链重连都在本任务做，
          * 避免 GUI 回调里做阻塞写或打断 MQTT 事务。 */

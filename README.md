@@ -14,7 +14,7 @@
 - **本地仪表盘**：FSMC LCD、LVGL 8，包含概览、控制、报警、云端、系统五页，触摸与按键均可操作。
 - **网页仪表盘**：`tools/web` 提供 FastAPI + WebSocket 页面，支持本地 mosquitto 与巴法云两种模式，实时曲线与远程控制。
 - **断网续传**：W25Q128 尾部 4MB 环形缓存，掉电后可继续补传。
-- **OTA 升级**：独立 Bootloader、W25Q 固件暂存、CRC32 校验和掉电续搬；WiFi 版走 ESP8266 AT 通道、网口版走 lwIP raw TCP，两种形态都支持远程下发。
+- **OTA 升级**：独立 Bootloader、W25Q 固件暂存和备份、CRC32 校验、首次启动确认和失败回滚；WiFi 版走 ESP8266 AT 通道、网口版走 lwIP raw TCP。
 - **系统保护**：FreeRTOS 任务运行监控、IWDG 独立看门狗。
 
 ## 硬件资源
@@ -152,6 +152,7 @@ powershell.exe -ExecutionPolicy Bypass -File Bootloader/build_boot.ps1
 | Application | `0x08010000`，960KB |
 | W25Q OTA 元数据 A/B | `0x00100000` / `0x00101000` |
 | W25Q OTA 暂存区 | `0x00200000`，2MB |
+| W25Q 应用备份 | `0x00400000`，960KiB |
 | W25Q 断网缓存 | `0x00C00000`，4MB |
 
 烧录脚本：
@@ -232,7 +233,13 @@ mosquitto_pub -h 127.0.0.1 -t edge/property -m \
   '{"cmd":"ota","host":"192.168.10.1","port":9000,"size":435864,"crc":"0xFD2ED8D9"}'
 ```
 
-串口（USART1 115200）按顺序应出现 `[OTA] eth connected` → `[OTA] rx N/N` → `[OTA] ready, reboot to apply` → `[BOOT] ota READY` / `crc ok` / `ota write ...` / `jump to app`；RK 侧 `serve.log` 出现 `connected: 192.168.10.2:xxxxx` 与 `send done`。整包约 2 秒、搬运约 20 秒。GUI 系统页「升级」行会短暂显示 `下载 x%`，下载结束立即复位。
+**v0.10 首次部署**：OTA2 元数据与 OTA1 不兼容。确认没有正在执行的升级后，用 SWD 一起烧录新版 Bootloader 和应用。之后只下发带 OTA2 确认逻辑的应用。旧版 v0.9 无法确认或执行 90 秒超时策略；若下发旧版，需要复位触发恢复。
+
+串口（USART1 115200）：`[OTA] ready, reboot to apply` → `[BOOT] verify stage and backup` → `[BOOT] trial boot` → `[OTA] boot confirmed`。RK 的 `send done` 只表示传输结束。
+
+- Bootloader 回读校验旧应用备份后，依次写入并验证两份 TESTING，再擦除应用。搬运或试运行期间复位，下次启动校验并恢复旧版。恢复中断可再次恢复。备份校验失败时停止恢复，保留片内内容。
+- 网口版运行满 20 秒后，在 MQTT 在线、有 3 秒内的采样快照且诊断帧成功排入发送队列时确认。WiFi 版要求 MQTT 在线。90 秒未确认时看门狗任务触发复位；网关长时间离线也可能触发回滚。试运行期间拒绝新 OTA。
+- `tests/ota/test_boot.c` 可在 Linux 上按文件首行编译运行，使用内存模拟两种 Flash，覆盖状态写入中断、镜像损坏及搬运和恢复时复位。实板需另测复位、断电及串口确认。
 
 ```
 [OTA] eth closed at N     size 与实际文件不符，或服务器中途退出
