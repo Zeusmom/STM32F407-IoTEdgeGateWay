@@ -228,23 +228,25 @@ scp build/IoTEdgeGateway.bin kickpi@<RK_IP>:/home/kickpi/ota/IoTEdgeGateway.bin
 fuser -k 9000/tcp; cd ~/ota && setsid nohup python3 -u ota_server.py \
   --host 192.168.10.1 --port 9000 --file ~/ota/IoTEdgeGateway.bin >serve.log 2>&1 &
 
-# 3) 用服务器打印的 size/crc 下发（两个值必须与 serve.log 完全一致）
-mosquitto_pub -h 127.0.0.1 -t edge/property -m \
-  '{"cmd":"ota","host":"192.168.10.1","port":9000,"size":435864,"crc":"0xFD2ED8D9"}'
+# 3) 通过网关 API 启动（网关会发布 edge/cmd，并启动 chunk1 服务）
+curl -X POST http://127.0.0.1:8000/api/ota \
+  -H 'Content-Type: application/json' -d '{"version":"v0.11"}'
 ```
 
-**v0.10 首次部署**：OTA2 元数据与 OTA1 不兼容。确认没有正在执行的升级后，用 SWD 一起烧录新版 Bootloader 和应用。之后只下发带 OTA2 确认逻辑的应用。旧版 v0.9 无法确认或执行 90 秒超时策略；若下发旧版，需要复位触发恢复。
+传输协议是 `chunk1`：每块 4096 字节，帧头包含序号/偏移/长度，帧尾为 CRC32；设备写入并回读 W25Q 后返回 ACK，网关只把 ACK 的字节数计入进度，断线最多从最后确认块重连两次。最终 ACK 只在整包 CRC 和 READY 元数据回读成功后发送。
+
+**OTA2 首次部署**：OTA2 元数据与 OTA1 不兼容。确认没有正在执行的升级后，用 SWD 一起烧录新版 Bootloader 和应用。之后只下发带 OTA2 确认逻辑的应用。旧版 v0.9 无法确认或执行 90 秒超时策略；若下发旧版，需要复位触发恢复。
 
 串口（USART1 115200）：`[OTA] ready, reboot to apply` → `[BOOT] verify stage and backup` → `[BOOT] trial boot` → `[OTA] boot confirmed`。RK 的 `send done` 只表示传输结束。
 
 - Bootloader 回读校验旧应用备份后，依次写入并验证两份 TESTING，再擦除应用。搬运或试运行期间复位，下次启动校验并恢复旧版。恢复中断可再次恢复。备份校验失败时停止恢复，保留片内内容。
-- 网口版运行满 20 秒后，在 MQTT 在线、有 3 秒内的采样快照且诊断帧成功排入发送队列时确认。WiFi 版要求 MQTT 在线。90 秒未确认时看门狗任务触发复位；网关长时间离线也可能触发回滚。试运行期间拒绝新 OTA。
+- 网口版运行满 20 秒后，在 MQTT 在线、有 3 秒内的采样快照且诊断帧成功排入发送队列时确认。WiFi 版要求 MQTT 在线。90 秒未确认时看门狗任务触发复位；网关长时间离线也可能触发回滚。试运行期间拒绝新 OTA。网页以设备 ACK 进度显示下载，以 `testing / confirmed / rolled_back` 显示启动结果。
 - `tests/ota/test_boot.c` 可在 Linux 上按文件首行编译运行，使用内存模拟两种 Flash，覆盖状态写入中断、镜像损坏及搬运和恢复时复位。实板需另测复位、断电及串口确认。
 
 ```
-[OTA] eth closed at N     size 与实际文件不符，或服务器中途退出
-[OTA] eth connect timeout RK 上 9000 未监听 / STM32 网口或 B1 拨码异常
-[OTA] eth rx error @N     接收环溢出（正常情况下被 TCP 窗口反压，不应出现）
+[OTA] retry seq=N         当前 TCP 会话中断，服务端会从最后 ACK 的块重连
+[OTA] chunk crc failed    当前块校验失败，设备要求服务端重发
+[OTA] W25 verify fail     W25Q 写入后回读不一致，升级立即失败且不会写 READY
 ```
 
 ## 断网续传

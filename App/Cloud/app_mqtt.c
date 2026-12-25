@@ -335,12 +335,15 @@ static void diag_step(uint32_t now)
     int len = snprintf(buf+n, sizeof(buf)-n,
         ",\"fw\":\"%s\",\"uptime_s\":%lu,\"interval\":%u,\"cache\":%lu,"
         "\"capacity\":%lu,\"dropped\":%lu,\"reconnects\":%lu,"
-        "\"sync_ok\":%d,\"sync_age_s\":%ld,\"aht20\":%d,\"bmp280\":%d,\"bh1750\":%d}",
+        "\"sync_ok\":%d,\"sync_age_s\":%ld,\"aht20\":%d,\"bmp280\":%d,\"bh1750\":%d,"
+        "\"ota_state\":%lu,\"ota_crc\":\"0x%08lX\",\"ota_seq\":%lu}",
         APP_FW_VERSION, (unsigned long)uptime_s, (unsigned)app_cloud_get_pub_interval_s(),
         (unsigned long)offline_cache_count(), (unsigned long)offline_cache_capacity(),
         (unsigned long)offline_cache_dropped(), (unsigned long)(connections-1),
         sync_ok, synced ? (long)(uptime_s-sync_s) : -1L,
-        valid ? m.valid : -1, valid ? m.press_valid : -1, valid ? m.lux_valid : -1);
+        valid ? m.valid : -1, valid ? m.press_valid : -1, valid ? m.lux_valid : -1,
+        (unsigned long)app_ota_boot_state(), (unsigned long)app_ota_boot_crc(),
+        (unsigned long)app_ota_boot_seq());
     if (len <= 0 || (size_t)len >= sizeof(buf)-n ||
         mqtt_publish(s_client, EDGE_MQTT_DIAG_TOPIC, buf, (u16_t)(n+len), 0, 0, NULL, NULL) != ERR_OK)
         log_printf("[DIAG] skipped\r\n");

@@ -97,19 +97,17 @@
 #define CHECKSUM_CHECK_ICMP6 0
 /*-----------------------------------------------------------------------------*/
 /* USER CODE BEGIN 1 */
-/* 本工程内存收紧（StepE 建，Step15b 更新）：
- *  - PBUF_POOL_SIZE: 8 个，给 ARP/ICMP、MQTT 和以太网 DMA 留出余量
- *  - PBUF_POOL_BUFSIZE: 显式声明 1500（满帧能力）
- *  - LWIP_TCP: Step15b 重开（MQTT 基于 TCP），配套收紧 TCP 池参数
- */
-#define PBUF_POOL_SIZE      16
-#define PBUF_POOL_BUFSIZE   1500
+/* MTU 1500：4116 字节 OTA 帧通常只需 3 个段，适配 4 个 DMA 描述符。
+ * 限制乱序队列，避免零拷贝 RX_POOL 被长期占满。 */
+#define TCP_MSS             1460
+#define TCP_OOSEQ_MAX_PBUFS 2
+#define PBUF_POOL_SIZE      8
+#define PBUF_POOL_BUFSIZE   1536
 #define LWIP_TCP            1
-/* TCP 收紧：本工程只有 1 条 MQTT 出站连接，无监听服务 */
 #define MEMP_NUM_TCP_PCB    4       /* MQTT 重连/OTA 临时连接留余量 */
 #define MEMP_NUM_TCP_SEG    64
 #define TCP_SND_BUF         4096
-#define TCP_WND             16384
+#define TCP_WND             8192
 #define LWIP_MQTT           1       /* Step15b：启用官方 mqtt.c 客户端 */
 /* 下行缓冲：默认 128 装不下「topic 13B + 115B 自身回显报文」，
  * 会触发 mqtt.c:683 的 msg_idx 断言并把载荷截断，这里放大到 256 */

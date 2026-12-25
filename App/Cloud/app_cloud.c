@@ -454,6 +454,11 @@ static void cloud_handle_cmd(const char *payload, int len)
             cJSON *crcj = cJSON_GetObjectItemCaseSensitive(root, "crc");
             uint32_t crc = 0u;
             int ok = 1;
+#if APP_NET_ETH
+            cJSON *proto = cJSON_GetObjectItemCaseSensitive(root, "proto");
+            if (!cJSON_IsString(proto) || strcmp(proto->valuestring, "chunk1") != 0)
+                ok = 0;
+#endif
 
             if (cJSON_IsString(crcj) && (crcj->valuestring != NULL))
             {
@@ -933,6 +938,8 @@ static void cloud_backoff(void)
 
 app_cloud_state_t app_cloud_get_state(void)
 {
+    app_ota_state_t ota = app_ota_get_state();
+    if (ota == APP_OTA_DOWNLOAD || ota == APP_OTA_READY) return APP_CLOUD_OTA;
     switch (s_state)
     {
         case ST_PROBE:

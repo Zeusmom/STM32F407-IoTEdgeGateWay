@@ -27,10 +27,13 @@ void app_ota_request(const char *host, uint16_t port, uint32_t size, uint32_t cr
 /* 是否有待执行的 OTA 请求（cloud_online 每 tick 检查） */
 int app_ota_pending(void);
 
-/* 执行 OTA：关闭 MQTT、预擦除暂存区、TCP 下载、校验、写 READY、复位。
+/* 执行 OTA：网口保留 MQTT，AT 关闭 MQTT；暂存、校验、写 READY、复位。
  * 成功不返回；失败返回 -1，由云端状态机重新连接。 */
 int app_ota_run(void);
 void app_ota_boot_init(void);
+uint32_t app_ota_boot_state(void);
+uint32_t app_ota_boot_crc(void);
+uint32_t app_ota_boot_seq(void);
 int app_ota_trial_expired(void);
 /* 新固件稳定运行后确认启动；旧固件/已完成升级时无操作。 */
 void app_ota_confirm_boot(void);

@@ -1180,6 +1180,7 @@ void gui_home_update_cloud(app_cloud_state_t st, const char *host)
     switch (st)
     {
         case APP_CLOUD_ONLINE: name = "在线"; color = COL_ACCENT; break;
+        case APP_CLOUD_OTA:    name = "升级中"; color = COL_WARN; break;
         case APP_CLOUD_MQTT:   name = "MQTT中"; color = COL_WARN; break;
         case APP_CLOUD_TCP:    name = "TCP中"; color = COL_WARN; break;
         case APP_CLOUD_WIFI:   name = "WiFi中"; color = COL_WARN; break;

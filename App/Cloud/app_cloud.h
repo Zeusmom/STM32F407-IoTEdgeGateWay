@@ -22,6 +22,7 @@ typedef enum
     APP_CLOUD_MQTT,
     APP_CLOUD_ONLINE,
     APP_CLOUD_RETRY,
+    APP_CLOUD_OTA,
 } app_cloud_state_t;
 
 /* 云端档位：0=K1 MINI 局域网 mosquitto，1=巴法云直连（GUI 可切换，存 AT24C02） */

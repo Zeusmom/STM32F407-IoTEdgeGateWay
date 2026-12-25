@@ -87,10 +87,9 @@ typedef struct
 } RxBuff_t;
 
 /* Memory Pool Declaration */
-/* 内存收紧（StepE）：CubeMX 模板默认 12（≈18.8KB RX 池）；本工程只发 UDP 小报文、
- * 收 ARP/ping，按"Rx Buffers ∈ [DESC_CNT, 2*DESC_CNT]"规则取 4（≈6.3KB）。
- * 注意：CubeMX 重新生成代码会覆盖回 12，需重改此行！ */
-#define ETH_RX_BUFFER_CNT             4U
+/* HAL 在 lwIP 释放当前帧之前就要补齐 DMA 描述符。为零拷贝 RX 留一组备用。
+ * CubeMX 重新生成后需复查；通用 PBUF_POOL 不参与此处的分配。 */
+#define ETH_RX_BUFFER_CNT             (2U * ETH_RX_DESC_CNT)
 LWIP_MEMPOOL_DECLARE(RX_POOL, ETH_RX_BUFFER_CNT, sizeof(RxBuff_t), "Zero-copy RX PBUF pool");
 
 /* Variable Definitions */
