@@ -1003,11 +1003,11 @@ void vCloudTask(void *pvParameters)
         MX_LWIP_Process();     /* 收包 + 协议栈超时 + link 状态检测 */
         app_mqtt_step();       /* 连接/订阅/按周期上报 */
 
-        /* 网口版授时：上电联网后对一次；本次上电未成功每 60s 重试；成功后每 6h 校准 */
+        /* 网口版授时：上电联网后对一次；之后每 60s 校准一次
+         * （HSE 约 ±20ppm，60s 内漂移仅约 1.2ms，比攒到 6h 再跳更稳，也让 ts 长期贴住 RK） */
         {
             static uint32_t s_last_ntp = 0u;
             static uint8_t  s_ntp_once = 0u;
-            static uint8_t  s_ntp_boot_ok = 0u;   /* 本次上电是否已授时成功 */
 
             if (app_mqtt_is_online() != 0)
             {
@@ -1018,22 +1018,17 @@ void vCloudTask(void *pvParameters)
                 {
                     need = 1u;
                 }
-                else if (s_ntp_boot_ok == 0u)
-                {
-                    /* RTC 备份寄存器的 magic 会被电池保留，不能当作本次上电已授时的依据，
-                     * 否则上电首次授时失败要等 6 小时才重试 */
-                    need = ((t - s_last_ntp) >= 60000u) ? 1u : 0u;
-                }
                 else
                 {
-                    need = ((t - s_last_ntp) >= (6u * 3600u * 1000u)) ? 1u : 0u;
+                    /* 失败即当重试、成功即追漂移，两者节奏一致，都 60s */
+                    need = ((t - s_last_ntp) >= 60000u) ? 1u : 0u;
                 }
 
                 if (need != 0u)
                 {
                     s_ntp_once = 1u;
                     s_last_ntp = t;
-                    s_ntp_boot_ok = (app_sntp_sync() == 0) ? 1u : 0u;
+                    (void)app_sntp_sync();
                 }
             }
         }
