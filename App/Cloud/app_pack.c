@@ -48,12 +48,16 @@ int app_pack_sensor_json(const sensor_msg_t *msg, char *out, uint32_t out_size)
     cJSON_AddStringToObject(root, "id", id_str);
 
     /* ts：UTC 秒，仅 RTC 已授时时带上。整数在 cJSON 里走 "%d" 分支，
-     * 不依赖浮点 printf；上位机可用它对齐时间轴，未授时则不带该字段 */
+     * 不依赖浮点 printf；上位机可用它对齐时间轴，未授时则不带该字段。
+     * 另带 ms（0~999）：RTC 只到秒，毫秒由 tick 锚点推算，网关拼成 ts + ms/1000 */
     {
-        uint32_t ts = app_time_get_utc();
-        if (ts != 0u)
+        uint32_t ts = 0u;
+        uint16_t ms = 0u;
+
+        if (app_time_get_utc_frac(&ts, &ms))
         {
             cJSON_AddNumberToObject(root, "ts", (double)ts);
+            cJSON_AddNumberToObject(root, "ms", (double)ms);
         }
     }
 

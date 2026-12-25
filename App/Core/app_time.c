@@ -19,6 +19,11 @@ extern RTC_HandleTypeDef hrtc;
 #define TIME_SYNC_MAGIC    0x5A5Au           /* DR1 授时标志 */
 #define TIME_MIN_YEAR      2024u             /* 低于此年份视为未授时 */
 
+/* 毫秒锚点：SNTP 授时成功那一刻的 UTC 秒与 tick，用于推算 RTC 秒内毫秒 */
+static uint32_t s_anchor_utc  = 0u;
+static uint32_t s_anchor_tick = 0u;
+static int16_t  s_anchor_err  = 0;    /* 写 RTC 时的取整误差（ms）：RTC 比真实时间快为正 */
+
 /* 1970-01-01 起的秒 -> 公历日期时间。Howard Hinnant civil_from_days */
 static void epoch_to_utc(uint32_t epoch, app_time_t *t)
 {
@@ -53,8 +58,10 @@ static uint8_t epoch_weekday(uint32_t epoch)
     return (uint8_t)((dow0 == 0u) ? 7u : dow0);
 }
 
-int app_time_set_beijing(uint32_t utc_sec)
+int app_time_set_beijing_frac(uint32_t utc_sec, uint16_t frac_ms)
 {
+    /* RTC 只有整秒：按截断写入（frac_ms 秒内小数被丢掉，RTC 会比真实时间慢 frac_ms），
+     * 这个偏差记进锚点，取时间时补回来 */
     uint32_t bj = utc_sec + TIME_TZ_OFFSET_S;
     app_time_t t;
     RTC_TimeTypeDef st = {0};
@@ -74,8 +81,19 @@ int app_time_set_beijing(uint32_t utc_sec)
     if (HAL_RTC_SetTime(&hrtc, &st, RTC_FORMAT_BIN) != HAL_OK) return -1;
     if (HAL_RTC_SetDate(&hrtc, &sd, RTC_FORMAT_BIN) != HAL_OK) return -1;
 
+    /* 记下毫秒锚点：RTC 刚被设成整秒，此刻即该整秒的起点 */
+    s_anchor_utc  = utc_sec;
+    s_anchor_tick = HAL_GetTick();
+    s_anchor_err  = -(int16_t)frac_ms;
+
     HAL_RTCEx_BKUPWrite(&hrtc, RTC_BKP_DR1, TIME_SYNC_MAGIC);
     return 0;
+}
+
+int app_time_set_beijing(uint32_t utc_sec)
+{
+    /* 没有小数部分的调用方（WiFi 版 AT 授时）沿用旧行为：可能滞后最多 1s */
+    return app_time_set_beijing_frac(utc_sec, 0u);
 }
 
 int app_time_is_synced(void)
@@ -133,4 +151,44 @@ uint32_t app_time_get_utc(void)
     bj  = days_from_civil(t.year, t.month, t.day) * 86400u;
     bj += (uint32_t)t.hour * 3600u + (uint32_t)t.min * 60u + t.sec;
     return (bj >= TIME_TZ_OFFSET_S) ? (bj - TIME_TZ_OFFSET_S) : 0u;
+}
+
+int app_time_get_utc_frac(uint32_t *out_sec, uint16_t *out_ms)
+{
+    uint32_t utc;
+    int32_t  elapsed;
+    int32_t  frac;
+    int64_t  total;
+
+    if (out_sec == NULL || out_ms == NULL)
+    {
+        return 0;
+    }
+
+    utc = app_time_get_utc();
+    if (utc == 0u)
+    {
+        return 0;
+    }
+    if (s_anchor_utc == 0u)
+    {
+        /* 本次上电还没授时过、但 RTC 本身有效（复位前授过时）：退化成整秒，别把 ts 丢了 */
+        *out_sec = utc;
+        *out_ms  = 0u;
+        return 1;
+    }
+
+    /* tick 走过的时间减去 RTC 已走的整秒，余量就是秒内毫秒（可能溢出到 0~1999，
+     * 因为写 RTC 时把小数截掉了），再补上截断误差后用 64 位归一化 */
+    elapsed = (int32_t)(HAL_GetTick() - s_anchor_tick);
+    frac    = elapsed - (int32_t)((utc - s_anchor_utc) * 1000u) - (int32_t)s_anchor_err;
+
+    total = (int64_t)utc * 1000 + frac;
+    if (total < 0)
+    {
+        return 0;
+    }
+    *out_sec = (uint32_t)(total / 1000);
+    *out_ms  = (uint16_t)(total % 1000);
+    return 1;
 }

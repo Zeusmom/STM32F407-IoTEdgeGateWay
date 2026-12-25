@@ -32,6 +32,11 @@ typedef struct
 /* 写入北京时间（UTC 秒 + 8h 换算后设 RTC，并置授时标志）。0=成功 */
 int app_time_set_beijing(uint32_t utc_sec);
 
+/* 同上，但带上 UTC 秒的小数部分（毫秒）：RTC 只能存整秒，这里按四舍五入写入，
+ * 并把取整误差记进毫秒锚点，使 app_time_get_ms() 推算出的毫秒与真实秒边界对齐
+ * （否则 RTC 会稳定滞后 0~999ms，ts 整体慢将近 1 秒）。0=成功 */
+int app_time_set_beijing_frac(uint32_t utc_sec, uint16_t frac_ms);
+
 /* 读取当前时间。返回 1=有效（已授时且 RTC 正常），0=无效 */
 int app_time_get(app_time_t *out);
 
@@ -40,6 +45,11 @@ int app_time_is_synced(void);
 
 /* 当前 UTC 秒（1970 起）。未授时返回 0 */
 uint32_t app_time_get_utc(void);
+
+/* 当前 UTC 秒 + 秒内毫秒（0~999）。返回 1=有效，0=未授时。
+ * RTC 只到秒，毫秒用「授时那一刻的 tick 锚点 + RTC 已走过的整秒」推算，
+ * 每次 SNTP 授时都会重置锚点（含写 RTC 时被截掉的小数），误差只累积在一个周期内 */
+int app_time_get_utc_frac(uint32_t *out_sec, uint16_t *out_ms);
 
 #ifdef __cplusplus
 }

@@ -9,8 +9,8 @@
 - **双形态上云**（`APP_NET_ETH` 切换）：
   - **网口版**：LwIP 协议栈 + 板载 LAN8720A（RMII），静态 IP 直连 RK3568 边缘服务器上的 mosquitto，硬件校验和关闭、发送失败自恢复；
   - **WiFi 版**：ESP8266 AT 指令、USART6、MQTT 3.1.1，巴法云基础主题上下行，GUI 可在「RK3568 / 巴法云」两档间切换并掉电记忆。
-- **统一主题与报文**：两个形态都使用 `edge/property` 主题与 `{"id","ts","params"}` 结构，上位机无需区分来源。
-- **时间同步**：WiFi 版用 ESP8266 AT 通道查 NTP；网口版用 lwIP 原生 SNTP 向 RK3568 自带的 ntpd（`192.168.10.1:123`）对时，不依赖 RK 开 IP 转发/NAT。上电对时一次，之后每 60 秒校准一次，报文带 `ts`（UTC 秒）。
+- **统一主题与报文**：两个形态都使用 `edge/property` 主题与 `{"id","ts","ms","params"}` 结构（`ms` 为秒内毫秒），上位机无需区分来源。
+- **时间同步**：WiFi 版用 ESP8266 AT 通道查 NTP；网口版用 lwIP 原生 SNTP 向 RK3568 自带的 ntpd（`192.168.10.1:123`）对时，不依赖 RK 开 IP 转发/NAT。上电对时一次，之后每 60 秒校准一次，报文带 `ts`（UTC 秒）+ `ms`（秒内毫秒）。
 - **本地仪表盘**：FSMC LCD、LVGL 8，包含概览、控制、报警、云端、系统五页，触摸与按键均可操作。
 - **网页仪表盘**：`tools/web` 提供 FastAPI + WebSocket 页面，支持本地 mosquitto 与巴法云两种模式，实时曲线与远程控制。
 - **断网续传**：W25Q128 尾部 4MB 环形缓存，掉电后可继续补传。
@@ -174,10 +174,11 @@ powershell.exe -ExecutionPolicy Bypass -File Bootloader/build_boot.ps1
 上行示例（板载 AHT20 + RS485 外部探头）：
 
 ```json
-{"id":"12","ts":1798008101,"params":{"temp":"8.7","humi":"51.7","lux":"2","press":"1017.4","temp_ext":"10.7","humi_ext":"41.7"}}
+{"id":"12","ts":1798008101,"ms":490,"params":{"temp":"8.7","humi":"51.7","lux":"2","press":"1017.4","temp_ext":"10.7","humi_ext":"41.7"}}
 ```
 
 - `ts`：UTC 秒（整数），仅在 RTC 已完成授时时出现；上位机可用它对齐时间轴
+- `ms`：秒内毫秒（0~999）。RTC 只到秒，毫秒由「SNTP 授时 tick 锚点 + 已走整秒」推算，网关拼成 `ts + ms/1000` 存库
 - `temp`/`humi`：板载 AHT20 温湿度（℃，%RH）
 - `temp_ext`/`humi_ext`：RS485 变送器 KTH2-R 温湿度（℃，%RH）
 - `lux`：BH1750 光照（lx）；`press`：BMP280 气压（hPa）

@@ -4,7 +4,9 @@
   * @brief   网口版 SNTP 授时实现
   *
   *  - 48 字节标准 SNTP 请求，模式 3（client）
-  *  - 应答取 offset 40 的 Transmit Timestamp，减去 1900~1970 的 2208988800 秒
+  *  - 应答取 offset 40 的 Transmit Timestamp：40..43 为秒（减 1900~1970 的
+  *    2208988800），44..47 为 1/2^32 秒的小数，换算成毫秒一起交给 app_time，
+  *    用来把 RTC 对齐到真实秒边界（否则 RTC 会稳定慢 0~999ms）
   *  - 成功写 RTC（app_time_set_beijing，东八区），失败保留未授时状态
   *  - 无 DNS：直接连 app_config.h 里的公网 IPv4，逐个尝试
   ******************************************************************************
@@ -35,12 +37,14 @@ static const char *const k_ntp_ip[3] =
 
 static volatile uint8_t  s_got;
 static volatile uint32_t s_epoch;
+static volatile uint16_t s_epoch_ms;      /* 秒内小数（毫秒），用于把 RTC 对齐到真实秒边界 */
 
 static void sntp_recv_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p,
                          const ip_addr_t *addr, u16_t port)
 {
     uint8_t  buf[SNTP_PKT_LEN];
     uint32_t sec;
+    uint32_t frac;
 
     (void)arg;
     (void)pcb;
@@ -58,6 +62,10 @@ static void sntp_recv_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p,
               ((uint32_t)buf[42] << 8)  |  (uint32_t)buf[43];
         if (sec > SNTP_EPOCH_DELTA)          /* 剥掉 1900~1970 段 */
         {
+            /* 44..47 是 1/2^32 秒的小数部分，换算成毫秒（RTC 只到秒，靠它修毫秒锚点） */
+            frac = ((uint32_t)buf[44] << 24) | ((uint32_t)buf[45] << 16) |
+                   ((uint32_t)buf[46] << 8)  |  (uint32_t)buf[47];
+            s_epoch_ms = (uint16_t)(((uint64_t)frac * 1000u) >> 32);
             s_epoch = sec - SNTP_EPOCH_DELTA;
             s_got = 1u;
         }
@@ -122,7 +130,7 @@ static int sntp_query(const char *ip_str)
     {
         return -1;
     }
-    return (app_time_set_beijing(s_epoch) == 0) ? 0 : -1;
+    return (app_time_set_beijing_frac(s_epoch, s_epoch_ms) == 0) ? 0 : -1;
 }
 
 int app_sntp_sync(void)
