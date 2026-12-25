@@ -54,19 +54,19 @@
 /*----- Value in opt.h for MEM_ALIGNMENT: 1 -----*/
 #define MEM_ALIGNMENT 4
 /*----- Default Value for MEM_SIZE: 1600 ---*/
-#define MEM_SIZE 4096
+#define MEM_SIZE 16384
 /*----- Value in opt.h for LWIP_ETHERNET: LWIP_ARP || PPPOE_SUPPORT -*/
 #define LWIP_ETHERNET 1
 /*----- Value in opt.h for LWIP_DNS_SECURE: (LWIP_DNS_SECURE_RAND_XID | LWIP_DNS_SECURE_NO_MULTIPLE_OUTSTANDING | LWIP_DNS_SECURE_RAND_SRC_PORT) -*/
 #define LWIP_DNS_SECURE 7
 /*----- Value in opt.h for TCP_SND_QUEUELEN: (4*TCP_SND_BUF + (TCP_MSS - 1))/TCP_MSS -----*/
-#define TCP_SND_QUEUELEN 9
+#define TCP_SND_QUEUELEN 32
 /*----- Value in opt.h for TCP_SNDLOWAT: LWIP_MIN(LWIP_MAX(((TCP_SND_BUF)/2), (2 * TCP_MSS) + 1), (TCP_SND_BUF) - 1) -*/
-#define TCP_SNDLOWAT 1071
+#define TCP_SNDLOWAT 2048
 /*----- Value in opt.h for TCP_SNDQUEUELOWAT: LWIP_MAX(TCP_SND_QUEUELEN)/2, 5) -*/
-#define TCP_SNDQUEUELOWAT 5
+#define TCP_SNDQUEUELOWAT 16
 /*----- Value in opt.h for TCP_WND_UPDATE_THRESHOLD: LWIP_MIN(TCP_WND/4, TCP_MSS*4) -----*/
-#define TCP_WND_UPDATE_THRESHOLD 536
+#define TCP_WND_UPDATE_THRESHOLD 1024
 /*----- Value in opt.h for LWIP_NETIF_LINK_CALLBACK: 0 -----*/
 #define LWIP_NETIF_LINK_CALLBACK 1
 /*----- Value in opt.h for LWIP_NETCONN: 1 -----*/
@@ -98,24 +98,25 @@
 /*-----------------------------------------------------------------------------*/
 /* USER CODE BEGIN 1 */
 /* 本工程内存收紧（StepE 建，Step15b 更新）：
- *  - PBUF_POOL_SIZE: 默认 16 个 pbuf ≈ 25KB → 收到 4 个（UDP 小报文 + ARP/ping + TCP 收发）
+ *  - PBUF_POOL_SIZE: 8 个，给 ARP/ICMP、MQTT 和以太网 DMA 留出余量
  *  - PBUF_POOL_BUFSIZE: 显式声明 1500（满帧能力）
  *  - LWIP_TCP: Step15b 重开（MQTT 基于 TCP），配套收紧 TCP 池参数
  */
-#define PBUF_POOL_SIZE      4
+#define PBUF_POOL_SIZE      8
 #define PBUF_POOL_BUFSIZE   1500
 #define LWIP_TCP            1
 /* TCP 收紧：本工程只有 1 条 MQTT 出站连接，无监听服务 */
-#define MEMP_NUM_TCP_PCB    2       /* 默认 5：1 条 MQTT + 1 冗余 */
-#define TCP_SND_BUF         2048    /* 默认 2920x2 级别；小报文足够 */
-#define TCP_WND             2048    /* 默认 4xMSS；broker 下行命令是小包 */
+#define MEMP_NUM_TCP_PCB    4       /* MQTT 重连/OTA 临时连接留余量 */
+#define MEMP_NUM_TCP_SEG    32
+#define TCP_SND_BUF         4096
+#define TCP_WND             4096
 #define LWIP_MQTT           1       /* Step15b：启用官方 mqtt.c 客户端 */
 /* 下行缓冲：默认 128 装不下「topic 13B + 115B 自身回显报文」，
  * 会触发 mqtt.c:683 的 msg_idx 断言并把载荷截断，这里放大到 256 */
 #define MQTT_VAR_HEADER_BUFFER_LEN 256
 /* 定时器池：默认 3 个，MQTT pcb + MQTT 周期定时器 + OTA 临时 pcb 建链那刻会占满，
  * 启动时打出 "MEMP_SYS_TIMEOUT is empty" 断言，放大到 8 */
-#define MEMP_NUM_SYS_TIMEOUT 8
+#define MEMP_NUM_SYS_TIMEOUT 12
 /* USER CODE END 1 */
 
 #ifdef __cplusplus

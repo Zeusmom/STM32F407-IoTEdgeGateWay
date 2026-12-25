@@ -69,7 +69,7 @@ void vNetTask(void *pvParameters)
         MX_LWIP_Process();
 
         /* Step15b：MQTT 状态机 tick（与 LwIP 同任务调用，见 app_mqtt.h） */
-        app_mqtt_step();
+        app_mqtt_step(netif_is_link_up(&gnetif) != 0);
 
         /* 非阻塞取最新快照（发布/订阅模型；每拍只发最新一条） */
         uint8_t has_new = app_sensor_fetch_latest(&msg, &net_last_seq, NULL);

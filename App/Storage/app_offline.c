@@ -134,12 +134,13 @@ static int oc_parse_hdr(const uint8_t *h, uint8_t *state, uint32_t *seq,
 }
 
 /* 把当前读槽标记为 SENT 并推进（重复调用安全） */
-static void oc_invalidate_read(void)
+static int oc_invalidate_read(void)
 {
     uint8_t st = OC_ST_SENT;
-    (void)w25_write(oc_addr(s_read_idx) + 2u, &st, 1u);
+    if (w25_write(oc_addr(s_read_idx) + 2u, &st, 1u) != W25_OK) return -1;
     s_read_idx = (s_read_idx + 1u) % OC_SLOTS;
     if (s_count > 0u) s_count--;
+    return 0;
 }
 
 /* ------------------------------ 对外接口 ---------------------------------- */
@@ -200,7 +201,9 @@ int offline_cache_push(const char *json, int len)
     uint16_t payload_crc;
 
     if (json == NULL || len <= 0 || len > (int)OC_PAYLOAD_MAX) return -1;
-    if (s_count >= (OC_SLOTS - 1u))
+    /* 重启会留下空槽，且擦除以扇区为单位，不能仅靠记录总数判断空间。 */
+    if (s_count >= OC_SLOTS || (s_count && s_write_idx % OC_SECT_SLOTS == 0u &&
+        s_write_idx / OC_SECT_SLOTS == s_read_idx / OC_SECT_SLOTS))
     {
         s_dropped++;
         return -2;
@@ -224,6 +227,7 @@ int offline_cache_push(const char *json, int len)
     oc_build_hdr(s_hdr, OC_ST_COMMITTED, s_next_seq, (uint16_t)len, payload_crc);
     if (w25_write(addr, s_hdr, OC_HDR_SIZE) != W25_OK) return -1;
 
+    if (!s_count) s_read_idx = s_write_idx;
     s_write_idx = (s_write_idx + 1u) % OC_SLOTS;
     s_count++;
     s_next_seq++;
@@ -245,17 +249,18 @@ int offline_cache_peek(char *out, int cap, int *out_len, uint32_t *seq)
 
         if (w25_read(addr, s_hdr, OC_HDR_SIZE) != W25_OK) return -1;
         if (!oc_parse_hdr(s_hdr, &state, &rseq, &len, &pcrc) ||
-            state != OC_ST_COMMITTED || (int)len >= cap)
+            state != OC_ST_COMMITTED)
         {
-            /* 半写/坏记录/超长记录：丢弃，避免卡住整个补传队列 */
-            oc_invalidate_read();
+            /* 上电扫描只统计已提交记录，跨过扇区空洞时不能减 pending。 */
+            s_read_idx = (s_read_idx + 1u) % OC_SLOTS;
             continue;
         }
+        if ((int)len >= cap) return -1;
 
         if (w25_read(addr + OC_HDR_SIZE, s_slot, len) != W25_OK) return -1;
         if (oc_crc16(s_slot, len) != pcrc)
         {
-            oc_invalidate_read();
+            if (oc_invalidate_read() != 0) return -1;
             continue;
         }
 
@@ -272,8 +277,7 @@ int offline_cache_peek(char *out, int cap, int *out_len, uint32_t *seq)
 int offline_cache_pop(void)
 {
     if (s_count == 0u) return 0;
-    oc_invalidate_read();
-    return 0;
+    return oc_invalidate_read();
 }
 
 uint32_t offline_cache_count(void)

@@ -977,6 +977,8 @@ void vCloudTask(void *pvParameters)
 #if APP_NET_ETH
     /* ===== 以太网（LwIP raw API / NO_SYS=1）：协议栈由本任务独占 ===== */
     app_pack_init();           /* 幂等：确保 cJSON 钩子已挂 FreeRTOS 堆 */
+    offline_cache_init();
+    log_printf("[CACHE] eth pending=%lu\r\n", (unsigned long)offline_cache_count());
     (void)strncpy(s_ip, NET_LOCAL_IP, sizeof(s_ip) - 1u);
     s_ip[sizeof(s_ip) - 1u] = '\0';
     MX_LWIP_Init();            /* lwip_init + netif_add + netif_up（静态 IP） */
@@ -1001,7 +1003,7 @@ void vCloudTask(void *pvParameters)
         }
 
         MX_LWIP_Process();     /* 收包 + 协议栈超时 + link 状态检测 */
-        app_mqtt_step();       /* 连接/订阅/按周期上报 */
+        app_mqtt_step(netif_is_link_up(&gnetif) != 0);
 
         /* 网口版授时：上电联网后对一次；之后每 60s 校准一次
          * （HSE 约 ±20ppm，60s 内漂移仅约 1.2ms，比攒到 6h 再跳更稳，也让 ts 长期贴住 RK） */

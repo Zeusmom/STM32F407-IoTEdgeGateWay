@@ -21,6 +21,7 @@
 #include "lwip/inet.h"
 #include "app_msg.h"
 #include "app_pack.h"
+#include "app_offline.h"
 #include "bsp_uart.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -47,7 +48,6 @@ static mqtt_client_t      *s_client = NULL;
 static volatile mqtt_state_t s_state = MQTT_ST_DISCONNECTED;
 static uint32_t            s_last_attempt_tick = 0;
 static uint32_t            s_last_pub_tick = 0;
-static uint32_t            s_pub_cnt = 0;
 static uint32_t            s_last_seq = 0;
 static char                s_json[APP_PACK_JSON_SIZE];
 static char                s_rx[MQTT_RX_MAX];
@@ -107,6 +107,10 @@ static void mqtt_attempt_connect(void)
     }
     else
     {
+        /* mqtt_client_connect() 失败时不会再有连接回调；
+         * 立即释放本次实例，避免每轮重试保留 TCP/请求资源。 */
+        mqtt_client_free(s_client);
+        s_client = NULL;
         log_printf("[MQTT] connect failed err=%d, retry in %us\r\n",
                    (int)err, MQTT_RECONNECT_MS / 1000u);
     }
@@ -187,70 +191,87 @@ static void mqtt_data_cb(void *arg, const u8_t *data, u16_t len, u8_t flags)
     }
 }
 
-/* ---------------------------- 状态机 tick --------------------------------- */
-void app_mqtt_step(void)
+/* 实时与补传各允许一个 QoS1 请求。回调不操作 SPI；断开时 lwIP
+ * 会直接清除请求，所以云任务也要检查连接状态。 */
+typedef enum { TX_IDLE, TX_WAIT, TX_ACK, TX_FAILED } tx_state_t;
+static tx_state_t s_live, s_replay;
+static int s_live_len;
+static uint32_t s_replay_tick;
+
+static void publish_done(void *arg, err_t err)
 {
-    switch (s_state)
+    *(tx_state_t *)arg = (err == ERR_OK) ? TX_ACK : TX_FAILED;
+}
+
+static void cache_live(void)
+{
+    int rc = offline_cache_push(s_json, s_live_len);
+    if (rc != 0 || offline_cache_count() == 1u)
+        log_printf("[CACHE] save rc=%d pending=%lu\r\n", rc, (unsigned long)offline_cache_count());
+}
+
+static void replay_step(uint32_t now)
+{
+    static const char prefix[] = "{\"replay\":true,";
+    static char buf[sizeof(prefix) + 241u];
+    char *json = buf + sizeof(prefix) - 2u; /* 前缀末尾覆盖原 JSON 的左花括号 */
+    int len;
+    if (s_replay == TX_ACK)
     {
-        case MQTT_ST_DISCONNECTED:
-        {
-            /* 重连节流：broker 不在线时不刷屏 */
-            uint32_t now = (uint32_t)xTaskGetTickCount();
-            if ((now - s_last_attempt_tick) >= MQTT_RECONNECT_MS)
-            {
-                mqtt_attempt_connect();
-            }
-            break;
-        }
-
-        case MQTT_ST_CONNECTING:
-            /* 等 conn_cb（MQTT_CONNECT_TIMEOUT 默认 10s 后回调超时） */
-            break;
-
-        case MQTT_ST_CONNECTED:
-        {
-            /* 上报节拍由 app_cloud 的周期统一管理（GUI / 云端 interval 改的是同一个值），
-             * 到点取最新快照发一帧；没有新采样就跳过但节拍照常推进。 */
-            uint32_t now = (uint32_t)xTaskGetTickCount();
-            uint32_t interval_ms = app_cloud_get_pub_interval_s() * 1000u;
-
-            if ((now - s_last_pub_tick) >= interval_ms)
-            {
-                sensor_msg_t msg;
-                s_last_pub_tick = now;
-
-                if (app_sensor_fetch_latest(&msg, &s_last_seq, NULL) && msg.valid)
-                {
-                    int len = app_pack_sensor_json(&msg, s_json, sizeof(s_json));
-                    if (len > 0)
-                    {
-                        err_t err = mqtt_publish(s_client, MQTT_TOPIC,
-                                                 s_json, (u16_t)len,
-                                                 0 /* QoS0 */, 0 /* retain */,
-                                                 NULL, NULL);
-                        if (err == ERR_OK)
-                        {
-                            s_pub_cnt++;
-                            if ((s_pub_cnt % 10u) == 1u)
-                            {
-                                log_printf("[MQTT] pub #%lu: %s\r\n",
-                                           (unsigned long)s_pub_cnt, s_json);
-                            }
-                        }
-                        else
-                        {
-                            log_printf("[MQTT] publish err=%d\r\n", (int)err);
-                        }
-                    }
-                }
-            }
-            break;
-        }
-
-        default:
-            s_state = MQTT_ST_DISCONNECTED;
-            break;
+        if (offline_cache_pop() != 0) log_printf("[CACHE] pop failed\r\n");
+        else if (!offline_cache_count()) log_printf("[CACHE] drained\r\n");
+        s_replay = TX_IDLE;
     }
+    if (s_state != MQTT_ST_CONNECTED || s_replay == TX_FAILED) s_replay = TX_IDLE;
+    if (s_state != MQTT_ST_CONNECTED || s_replay != TX_IDLE || !offline_cache_count() ||
+        now - s_replay_tick < pdMS_TO_TICKS(250)) return;
+    s_replay_tick = now;
+    if (offline_cache_peek(json, 241, &len, NULL) != 1 || json[0] != '{') return;
+    memcpy(buf, prefix, sizeof(prefix) - 1u);
+    if (mqtt_publish(s_client, MQTT_TOPIC, buf, (u16_t)(len + sizeof(prefix) - 2u),
+                     1, 0, publish_done, &s_replay) == ERR_OK)
+        s_replay = TX_WAIT;
+}
+
+void app_mqtt_step(uint8_t link_up)
+{
+    uint32_t now = (uint32_t)xTaskGetTickCount();
+    uint32_t interval = pdMS_TO_TICKS(app_cloud_get_pub_interval_s() * 1000u);
+    uint8_t due = (now - s_last_pub_tick >= interval);
+
+    /* PHY 掉线或上一实时帧跨周期未确认：先清旧会话，避免迟到的 ACK
+     * 被算到下一帧，再把未确认帧落盘。 */
+    if (s_state != MQTT_ST_DISCONNECTED && (!link_up || (due && s_live == TX_WAIT)))
+    {
+        mqtt_disconnect(s_client);
+        s_state = MQTT_ST_DISCONNECTED;
+    }
+    if (s_live == TX_FAILED || (s_live == TX_WAIT && s_state != MQTT_ST_CONNECTED))
+        cache_live();
+    if (s_live != TX_WAIT || s_state != MQTT_ST_CONNECTED) s_live = TX_IDLE;
+
+    if (due)
+    {
+        sensor_msg_t msg;
+        s_last_pub_tick = now;
+        /* valid 只代表 AHT20，封包函数已独立处理每个通道的无效值。 */
+        if (app_sensor_fetch_latest(&msg, &s_last_seq, NULL))
+        {
+            s_live_len = app_pack_sensor_json(&msg, s_json, sizeof(s_json));
+            if (s_live_len > 0)
+            {
+                if (s_state == MQTT_ST_CONNECTED &&
+                    mqtt_publish(s_client, MQTT_TOPIC, s_json, (u16_t)s_live_len,
+                                 1, 0, publish_done, &s_live) == ERR_OK)
+                    s_live = TX_WAIT;
+                else cache_live();
+            }
+        }
+    }
+    replay_step(now);
+    if (link_up && s_state == MQTT_ST_DISCONNECTED &&
+        now - s_last_attempt_tick >= pdMS_TO_TICKS(MQTT_RECONNECT_MS))
+        mqtt_attempt_connect();
 }
 
 uint8_t app_mqtt_is_online(void)

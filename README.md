@@ -244,7 +244,9 @@ mosquitto_pub -h 127.0.0.1 -t edge/property -m \
 
 - W25Q 尾部 4MB 使用 256B 定长记录，共 16384 个槽位。
 - 采用 WRITING → COMMITTED 两步提交，并带 CRC 校验。
-- 补传成功后标记 SENT，保证至少一次投递。
+- 网口版按上报周期缓存离线帧，实时上报与 FIFO 补传独立发送（补传最多 4 条/秒）。AHT20 失败仅温湿度为 `"null"`，其他通道继续上报。
+- 网口版上行 QoS1，补传收到 Mosquitto PUBACK 才标记 SENT；中断可能重发。PUBACK 只确认 broker 接收，不代表 SQLite 已落库。在线未确认的实时帧暂存 RAM，在检测到断线前突然掉电可能丢失。
+- 先更新 RK 网关再更新固件。`edge/property` 补传帧增加 `replay:true`，网关只写历史并进入北向队列，不刷新当前值或触发实时告警。
 - 上电扫描记录头恢复队列，无需单独保存读写指针。
 - 缓存满时保留旧数据并丢弃新数据，同时累计 dropped 计数。
 
