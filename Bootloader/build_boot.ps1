@@ -1,7 +1,21 @@
 $ErrorActionPreference = "Stop"
 
-$proj = "D:\EveryProject\STM32F4Project\IoTEdgeGateway"
-$tool = "D:\File\STM32CubeIDE_2.2.0\STM32CubeIDE\plugins\com.st.stm32cube.ide.mcu.externaltools.gnu-tools-for-stm32.14.3.rel1.win32_1.0.100.202602081740\tools\bin"
+$proj = Split-Path -Parent $PSScriptRoot
+$tool = $env:GCC_PATH
+if (!$tool) {
+    $compiler = Get-Command arm-none-eabi-gcc.exe -ErrorAction SilentlyContinue
+    if ($compiler) { $tool = Split-Path -Parent $compiler.Source }
+}
+if (!$tool) {
+    foreach ($root in @("C:\ST", $env:LOCALAPPDATA, "C:\Program Files\STMicroelectronics\STM32Cube", "D:\File")) {
+        $compiler = Get-ChildItem "$root\STM32CubeIDE*\*\plugins\*\tools\bin\arm-none-eabi-gcc.exe",
+            "$root\STM32CubeIDE*\plugins\*\tools\bin\arm-none-eabi-gcc.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($compiler) { $tool = $compiler.DirectoryName; break }
+    }
+}
+if (!$tool -or !(Test-Path "$tool\arm-none-eabi-gcc.exe")) {
+    throw "Set GCC_PATH to the directory containing arm-none-eabi-gcc.exe"
+}
 $gcc = "$tool\arm-none-eabi-gcc.exe"
 $objcopy = "$tool\arm-none-eabi-objcopy.exe"
 $size = "$tool\arm-none-eabi-size.exe"

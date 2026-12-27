@@ -16,7 +16,7 @@
 
 /* ---- 云端档位 0：K1 MINI 边缘网关（局域网 mosquitto，上电默认） ----
  * clientId 不能与网关自身重名（如 k1mini-gateway），否则会互相踢下线。 */
-#define EDGE_MQTT_HOST     "192.168.1.205"
+#define EDGE_MQTT_HOST     "192.168.10.1"
 #define EDGE_MQTT_PORT     1883
 #define EDGE_MQTT_CLIENT   "stm32-edgegw"
 #define EDGE_MQTT_TOPIC    "edge/property"

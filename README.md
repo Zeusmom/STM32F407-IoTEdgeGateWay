@@ -1,5 +1,9 @@
 # STM32F407 IoT Edge Gateway
 
+**v0.13-ota2 网口版**：[烧录与构建说明](RELEASE.md) · [配套 RK3568 网关、Web 与 Qt](https://github.com/Zeusmom/RK3568-Iot-GateWay/releases/tag/v0.13-ota2)
+
+预编译应用只供隔离实验网络使用。已有设备请核对 MQTT 凭据，用自己的 `app_secrets.h` 构建后再 OTA。
+
 基于 **STM32F407ZGT6 开发板** 的物联网边缘网关固件。项目使用 FreeRTOS 组织采集、界面、上云与喂狗任务，板载 I2C2 传感器组 + RS485 工业温湿度变送器（Modbus RTU 主站），提供 **以太网 LwIP / ESP8266 WiFi 两种上云形态**（一个宏切换），并配套 LVGL 仪表盘、本地网页仪表盘、断网数据缓存、独立看门狗和带 CRC32 校验的 OTA 升级。
 
 ## 主要功能
@@ -230,7 +234,7 @@ fuser -k 9000/tcp; cd ~/ota && setsid nohup python3 -u ota_server.py \
 
 # 3) 通过网关 API 启动（网关会发布 edge/cmd，并启动 chunk1 服务）
 curl -X POST http://127.0.0.1:8000/api/ota \
-  -H 'Content-Type: application/json' -d '{"version":"v0.11"}'
+  -H 'Content-Type: application/json' -d '{"version":"v0.13"}'
 ```
 
 传输协议是 `chunk1`：每块 4096 字节，帧头包含序号/偏移/长度，帧尾为 CRC32；设备写入并回读 W25Q 后返回 ACK，网关只把 ACK 的字节数计入进度，断线最多从最后确认块重连两次。最终 ACK 只在整包 CRC 和 READY 元数据回读成功后发送。
