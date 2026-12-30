@@ -124,12 +124,7 @@ static void alarm_slider_event(lv_event_t *e);
 /* 云端页 */
 static lv_obj_t *s_cloud_state;
 static lv_obj_t *s_cloud_host;
-static lv_obj_t *s_cloud_ip;
-static lv_obj_t *s_cloud_topic;
 static lv_obj_t *s_cloud_pending;
-static lv_obj_t *s_cloud_profile;                       /* 当前档位文字 */
-static lv_obj_t *s_prof_btn[APP_CLOUD_PROFILE_NUM];     /* 档位选择按钮 */
-static uint8_t   s_prof_pending;                        /* 待确认档位 */
 
 /* 系统页 */
 static lv_obj_t *s_sys_fw;
@@ -648,63 +643,6 @@ static void page_alarm_create(void)
 }
 
 /* ------------------------------ 云端页 ------------------------------------ */
-/* 档位按钮只改待确认选择，按“确认”才真正切链（避免误触导致掉线） */
-static void cloud_prof_refresh(void)
-{
-    uint8_t applied = app_cloud_get_profile();
-
-    for (int i = 0; i < APP_CLOUD_PROFILE_NUM; i++)
-    {
-        if (s_prof_btn[i] == NULL)
-        {
-            continue;
-        }
-        uint8_t sel = ((uint8_t)i == s_prof_pending) ? 1u : 0u;
-        lv_obj_set_style_bg_color(s_prof_btn[i],
-                                  lv_color_hex(sel ? COL_ACCENT : COL_CARD), 0);
-        lv_obj_t *l = lv_obj_get_child(s_prof_btn[i], 0);
-        if (l != NULL)
-        {
-            lv_obj_set_style_text_color(l,
-                                        lv_color_hex(sel ? COL_ACCENT_ON : COL_TEXT), 0);
-        }
-    }
-
-    if (s_cloud_profile != NULL)
-    {
-        lv_label_set_text(s_cloud_profile, app_cloud_profile_name(applied));
-    }
-    if (s_cloud_host != NULL)
-    {
-        lv_label_set_text(s_cloud_host, app_cloud_host());
-    }
-    if (s_cloud_topic != NULL)
-    {
-        lv_label_set_text(s_cloud_topic, app_cloud_topic());
-    }
-}
-
-#if !APP_NET_ETH
-static void cloud_prof_pick_event(lv_event_t *e)
-{
-    int idx = (int)(intptr_t)lv_event_get_user_data(e);
-    if (idx >= 0 && idx < APP_CLOUD_PROFILE_NUM)
-    {
-        s_prof_pending = (uint8_t)idx;
-    }
-    cloud_prof_refresh();
-}
-#endif
-
-#if !APP_NET_ETH
-static void cloud_prof_confirm_event(lv_event_t *e)
-{
-    (void)e;
-    app_cloud_set_profile(s_prof_pending);   /* 断链重连 + 写 EEPROM（云任务执行） */
-    cloud_prof_refresh();
-}
-#endif
-
 static void page_cloud_create(void)
 {
     lv_obj_t *scr = s_pages[PAGE_CLOUD];
@@ -712,38 +650,16 @@ static void page_cloud_create(void)
 
     lv_obj_t *c = card_new(scr, 10, 42, 300, 108);
     s_cloud_state   = row_value(c, 4,  "状态");
-    s_cloud_profile = row_value(c, 24, "档位");
+    lv_label_set_text(row_value(c, 24, "链路"), "Ethernet / RK3568");
     s_cloud_host    = row_value(c, 44, "服务器");
-    s_cloud_ip      = row_value(c, 64, "本机地址");
-    s_cloud_topic   = row_value(c, 84, "主题");
+    lv_label_set_text(row_value(c, 64, "本机地址"), app_cloud_ip());
+    lv_label_set_text(row_value(c, 84, "主题"), app_cloud_topic());
 
     lv_label_set_text(s_cloud_state, "启动");
-    lv_label_set_text(s_cloud_ip, app_cloud_ip());
+    lv_label_set_text(s_cloud_host, app_cloud_host());
 
-    /* 档位选择：WiFi 版给 RK3568 / 巴法云 两档；网口版只有一条链路，不提供切换 */
     lv_obj_t *p = card_new(scr, 10, 156, 300, 44);
-#if APP_NET_ETH
-    /* 网口版：WiFi 与以太网由板载 B1 拨码硬件互斥，巴法云档位在本固件下不可用 */
-    lv_obj_t *hint = label_new(p, "巴法云不可用", FONT_S, COL_MUTED, 0, 0);
-    lv_obj_center(hint);
-    s_prof_pending = app_cloud_get_profile();
-#else
-    s_prof_pending = app_cloud_get_profile();
-    s_prof_btn[APP_CLOUD_PROFILE_RK]    = button_new(p, 8,   4, 92, 36, "RK3568",
-                                                     cloud_prof_pick_event,
-                                                     (void *)(intptr_t)APP_CLOUD_PROFILE_RK);
-    s_prof_btn[APP_CLOUD_PROFILE_BEMFA] = button_new(p, 104, 4, 84, 36, "巴法云",
-                                                     cloud_prof_pick_event,
-                                                     (void *)(intptr_t)APP_CLOUD_PROFILE_BEMFA);
-    lv_obj_t *ok = button_new(p, 196, 4, 88, 36, NULL, cloud_prof_confirm_event, NULL);
-    lv_obj_set_style_bg_color(ok, lv_color_hex(COL_ACCENT), 0);
-    lv_obj_set_style_bg_color(ok, lv_color_hex(COL_ACCENT_DARK),
-                              LV_PART_MAIN | LV_STATE_PRESSED);
-    lv_obj_t *okl = label_new(ok, "确认", FONT_S, COL_ACCENT_ON, 0, 0);
-    lv_obj_center(okl);
-#endif
-
-    cloud_prof_refresh();
+    s_cloud_pending = row_value(p, 12, "缓存");
     nav_create(scr, PAGE_CLOUD);
 }
 
@@ -902,14 +818,8 @@ static void update_system(void)
                    (unsigned long)pending, (unsigned long)dropped);
     lv_label_set_text(s_sys_cache, buf);
 
-    if (s_cloud_pending != NULL)
-    {
-        (void)snprintf(buf, sizeof(buf), "%lu 待传", (unsigned long)pending);
-        lv_label_set_text(s_cloud_pending, buf);
-    }
-
-    const char *ip = app_cloud_ip();
-    lv_label_set_text(s_cloud_ip, (ip[0] != '\0') ? ip : "--");
+    (void)snprintf(buf, sizeof(buf), "%lu 待传", (unsigned long)pending);
+    lv_label_set_text(s_cloud_pending, buf);
 
     app_ota_state_t st = app_ota_get_state();
     if (st == APP_OTA_DOWNLOAD)
@@ -993,11 +903,6 @@ void gui_home_process(void)
             s_page_idx = target;
             lv_scr_load(s_pages[target]);
             s_last_sys_ms = 0u;
-            if (target == PAGE_CLOUD)
-            {
-                s_prof_pending = app_cloud_get_profile();   /* 进入页面同步已生效档位 */
-                cloud_prof_refresh();
-            }
         }
     }
     else
@@ -1009,11 +914,6 @@ void gui_home_process(void)
             s_page_idx = (s_page_idx + req + PAGE_COUNT) % PAGE_COUNT;
             lv_scr_load(s_pages[s_page_idx]);
             s_last_sys_ms = 0u;
-            if (s_page_idx == PAGE_CLOUD)
-            {
-                s_prof_pending = app_cloud_get_profile();
-                cloud_prof_refresh();
-            }
         }
     }
 
@@ -1183,7 +1083,6 @@ void gui_home_update_cloud(app_cloud_state_t st, const char *host)
         case APP_CLOUD_OTA:    name = "升级中"; color = COL_WARN; break;
         case APP_CLOUD_MQTT:   name = "MQTT中"; color = COL_WARN; break;
         case APP_CLOUD_TCP:    name = "TCP中"; color = COL_WARN; break;
-        case APP_CLOUD_WIFI:   name = "WiFi中"; color = COL_WARN; break;
         case APP_CLOUD_RETRY:  name = "重试"; color = COL_ERROR; break;
         default:               name = "启动"; color = COL_MUTED; break;
     }

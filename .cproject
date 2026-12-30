@@ -69,13 +69,14 @@
 									<listOptionValue builtIn="false" value="../BSP"/>
 									<listOptionValue builtIn="false" value="../BSP/System"/>
 									<listOptionValue builtIn="false" value="../BSP/Sensors"/>
-									<listOptionValue builtIn="false" value="../BSP/Connectivity"/>
 									<listOptionValue builtIn="false" value="../BSP/Display"/>
 									<listOptionValue builtIn="false" value="../BSP/Storage"/>
 									<listOptionValue builtIn="false" value="../App"/>
 									<listOptionValue builtIn="false" value="../App/Core"/>
 									<listOptionValue builtIn="false" value="../App/Config"/>
 									<listOptionValue builtIn="false" value="../App/Cloud"/>
+									<listOptionValue builtIn="false" value="../App/Network"/>
+									<listOptionValue builtIn="false" value="../App/Network/Ethernet"/>
 									<listOptionValue builtIn="false" value="../App/Storage"/>
 									<listOptionValue builtIn="false" value="../App/Ota"/>
 									<listOptionValue builtIn="false" value="../App/Gui"/>
@@ -176,13 +177,14 @@
 									<listOptionValue builtIn="false" value="../BSP"/>
 									<listOptionValue builtIn="false" value="../BSP/System"/>
 									<listOptionValue builtIn="false" value="../BSP/Sensors"/>
-									<listOptionValue builtIn="false" value="../BSP/Connectivity"/>
 									<listOptionValue builtIn="false" value="../BSP/Display"/>
 									<listOptionValue builtIn="false" value="../BSP/Storage"/>
 									<listOptionValue builtIn="false" value="../App"/>
 									<listOptionValue builtIn="false" value="../App/Core"/>
 									<listOptionValue builtIn="false" value="../App/Config"/>
 									<listOptionValue builtIn="false" value="../App/Cloud"/>
+									<listOptionValue builtIn="false" value="../App/Network"/>
+									<listOptionValue builtIn="false" value="../App/Network/Ethernet"/>
 									<listOptionValue builtIn="false" value="../App/Storage"/>
 									<listOptionValue builtIn="false" value="../App/Ota"/>
 									<listOptionValue builtIn="false" value="../App/Gui"/>

@@ -4,32 +4,28 @@
   * @brief   OTA 下载实现
   *
   *  流程：
-  *    1. 网口版同任务轮询 MQTT 和 OTA；仅 AT 版关闭 MQTT
+  *    1. 网络任务独占 lwIP；OTA 下载期间继续轮询 MQTT
   *    2. 按固件大小预擦除 W25Q 暂存区（4KB 扇区）
-  *    3. 网口版收 chunk1 帧，AT 版收 +IPD 裸流
+  *    3. 通过 lwIP raw TCP 接收 chunk1 帧
   *    4. 边收边写 W25Q、累计 CRC32
   *    5. CRC 通过后写元数据 READY，复位；Bootloader 负责搬运
   ******************************************************************************
   */
 #include "app_ota.h"
-#include "app_config.h"      /* APP_NET_ETH：决定走 AT 通道还是 lwIP 传输 */
 #include "ota_meta.h"
 #include "ota_crc32.h"
-#include "bsp_esp8266.h"
 #include "bsp_spi1_w25q.h"
 #include "bsp_uart.h"
+#include "network_task.h"
+#include "lwip/tcp.h"
+#include "lwip/ip4_addr.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "stm32f4xx.h"
 #include <stddef.h>
-#include <stdio.h>
 #include <string.h>
 
-#if APP_NET_ETH
 #define OTA_RX_TIMEOUT_MS   5000u
-#else
-#define OTA_RX_TIMEOUT_MS   60000u
-#endif
 #define OTA_CHUNK_SIZE      4096u
 #define OTA_PROGRESS_STEP   (16u * 1024u)
 #define OTA_FRAME_MAGIC     0x4F544133u /* 'OTA3' */
@@ -49,26 +45,11 @@ typedef struct
 static ota_request_t s_req;
 static volatile app_ota_state_t s_ota_state = APP_OTA_IDLE;
 static volatile uint32_t s_ota_progress = 0u;
-/* 接收缓冲放静态区，避免撑爆 cloud 任务 4KB 栈 */
+/* 接收缓冲放静态区，避免撑爆 network 任务 4KB 栈 */
 static uint8_t s_rx_buf[OTA_CHUNK_SIZE];
-
-#if APP_NET_ETH
-#include "app_mqtt.h"
-#include "lwip.h"
-#include "lwip/tcp.h"
-#include "lwip/ip4_addr.h"
 
 #define OTA_ETH_RING_SIZE   8192u /* chunk1 同时只在途一个 4116 B 帧 */
 static uint8_t s_verify[OTA_CHUNK_SIZE];
-extern struct netif gnetif;
-
-/* 只能由 vCloudTask 调用；SPI 事务结束后再处理 MQTT 缓存。 */
-static void ota_poll(void)
-{
-    MX_LWIP_Process();
-    app_mqtt_step(netif_is_link_up(&gnetif) != 0);
-}
-
 static struct tcp_pcb  *s_pcb;
 static uint8_t          s_ring[OTA_ETH_RING_SIZE];
 static volatile uint32_t s_ring_head;
@@ -208,7 +189,7 @@ static int ota_eth_open(void)
     t0 = (uint32_t)xTaskGetTickCount();
     while ((s_connected == 0u) && (s_err == 0u))
     {
-        ota_poll();
+        network_poll();
         if (((uint32_t)xTaskGetTickCount() - t0) > pdMS_TO_TICKS(3000u))
         {
             log_printf("[OTA] eth connect timeout\r\n");
@@ -250,7 +231,7 @@ static int ota_eth_read_exact(uint8_t *buf, uint32_t len, uint32_t start)
     while (done < len)
     {
         int n;
-        ota_poll();
+        network_poll();
         if ((uint32_t)xTaskGetTickCount() - start > pdMS_TO_TICKS(OTA_RX_TIMEOUT_MS))
             return -1;
         if (s_err != 0u) return -2;
@@ -383,7 +364,6 @@ reconnect:
     *out_crc = crc;
     return 0;
 }
-#endif /* APP_NET_ETH */
 
 #define meta_read w25_read
 #define meta_program w25_write
@@ -435,7 +415,7 @@ void app_ota_confirm_boot(void)
 
 void app_ota_request(const char *host, uint16_t port, uint32_t size, uint32_t crc)
 {
-    if (trial || s_req.pending || s_ota_state == APP_OTA_DOWNLOAD) return;
+    if (trial || s_req.pending || s_ota_state == APP_OTA_DOWNLOAD || s_ota_state == APP_OTA_READY) return;
     if ((host == NULL) || (strlen(host) == 0u) || (strlen(host) >= sizeof(s_req.host)))
     {
         log_printf("[OTA] bad host\r\n");
@@ -478,13 +458,7 @@ uint32_t app_ota_get_progress(void)
 
 static int ota_fail(void)
 {
-#if APP_NET_ETH
     ota_eth_reset();
-#else
-    (void)esp_cmd("AT+CIPCLOSE\r\n", "OK", 2000u);
-    esp_flush();
-    esp_clear_link_lost();
-#endif
     s_ota_state = APP_OTA_ERROR;
     log_printf("[OTA] failed\r\n");
     return -1;
@@ -492,12 +466,7 @@ static int ota_fail(void)
 
 int app_ota_run(void)
 {
-#if !APP_NET_ETH
-    char cmd[96];
-    uint32_t got = 0u, last_tick, yield_cnt = 0u;
-#else
     uint32_t final_seq = (s_req.size - 1u) / OTA_CHUNK_SIZE;
-#endif
     uint32_t sectors;
     uint32_t i;
     uint32_t crc = 0xFFFFFFFFu;
@@ -509,15 +478,6 @@ int app_ota_run(void)
     log_printf("[OTA] start %s:%u size=%lu\r\n",
                s_req.host, (unsigned)s_req.port, (unsigned long)s_req.size);
 
-#if !APP_NET_ETH
-    /* 关闭 MQTT 连接，清掉旧数据 */
-    esp_escape();
-    esp_flush();
-    (void)esp_cmd("AT+CIPCLOSE\r\n", "OK", 2000u);
-    esp_clear_link_lost();
-    esp_flush();
-#endif
-
     /* 先把元数据置 EMPTY：下载/擦除中途掉电时 Bootloader 不会误用旧 READY */
     if (meta_write(OTA_ST_EMPTY, 0u, 0u) != 0)
     {
@@ -525,7 +485,7 @@ int app_ota_run(void)
         return ota_fail();
     }
 
-    /* 预擦除暂存区，避免下载过程中因擦除停顿导致串口缓冲溢出 */
+    /* 建立 TCP 连接前预擦除暂存区，每擦完一个扇区轮询一次网络。 */
     sectors = (s_req.size + W25_SECTOR_SIZE - 1u) / W25_SECTOR_SIZE;
     log_printf("[OTA] erase %lu sectors\r\n", (unsigned long)sectors);
     for (i = 0u; i < sectors; i++)
@@ -539,119 +499,40 @@ int app_ota_run(void)
         {
             log_printf("[OTA] erase %lu/%lu\r\n", (unsigned long)i, (unsigned long)sectors);
         }
-#if APP_NET_ETH
-        ota_poll();
-#endif
+        network_poll();
         IWDG->KR = 0xAAAAu;
     }
 
-#if APP_NET_ETH
     if (ota_eth_download_chunked(&crc) != 0) return ota_fail();
-#else
-    (void)snprintf(cmd, sizeof(cmd), "AT+CIPSTART=\"TCP\",\"%s\",%u\r\n",
-                   s_req.host, (unsigned)s_req.port);
-    if (esp_cmd(cmd, "OK", 10000u) != 0)
-    {
-        log_printf("[OTA] tcp connect failed\r\n");
-        return ota_fail();
-    }
-    esp_clear_link_lost();
-
-    last_tick = (uint32_t)xTaskGetTickCount();
-    while (got < s_req.size)
-    {
-        int n;
-
-        esp_process();
-        if (esp_mqtt_take_overflow())
-        {
-            log_printf("[OTA] rx overflow\r\n");
-            return ota_fail();
-        }
-
-        n = esp_mqtt_read_buf(s_rx_buf, (int)sizeof(s_rx_buf));
-        if (n > 0 && (uint32_t)n > s_req.size - got) return ota_fail();
-        if (n > 0)
-        {
-            if (w25_write(OTA_STAGE_ADDR + got, s_rx_buf, (uint32_t)n) != W25_OK)
-            {
-                log_printf("[OTA] w25 write failed @%lu\r\n", (unsigned long)got);
-                return ota_fail();
-            }
-            crc = ota_crc32_update(crc, s_rx_buf, (uint32_t)n);
-            got += (uint32_t)n;
-            s_ota_progress = (s_req.size != 0u) ? (got * 100u) / s_req.size : 100u;
-            last_tick = (uint32_t)xTaskGetTickCount();
-
-            if ((got == s_req.size) || ((got / OTA_PROGRESS_STEP) != ((got - (uint32_t)n) / OTA_PROGRESS_STEP)))
-            {
-                log_printf("[OTA] rx %lu/%lu\r\n", (unsigned long)got, (unsigned long)s_req.size);
-            }
-
-            /* 连续接收时也要让出 CPU，保证 wdg 任务能喂狗、GUI 能刷新 */
-            if (++yield_cnt >= 8u)
-            {
-                yield_cnt = 0u;
-                vTaskDelay(1);
-            }
-        }
-        else
-        {
-            if ((uint32_t)xTaskGetTickCount() - last_tick > pdMS_TO_TICKS(OTA_RX_TIMEOUT_MS))
-            {
-                log_printf("[OTA] rx timeout at %lu\r\n", (unsigned long)got);
-                return ota_fail();
-            }
-            vTaskDelay(1);
-        }
-
-        if ((got < s_req.size) && esp_take_link_lost())
-        {
-            log_printf("[OTA] link closed at %lu\r\n", (unsigned long)got);
-            return ota_fail();
-        }
-        IWDG->KR = 0xAAAAu;
-    }
-
-    (void)esp_cmd("AT+CIPCLOSE\r\n", "OK", 2000u);
-    esp_clear_link_lost();
-    esp_flush();
-#endif
 
     crc ^= 0xFFFFFFFFu;
     if (crc != s_req.crc)
     {
         log_printf("[OTA] crc mismatch got=%08lX want=%08lX\r\n",
                    (unsigned long)crc, (unsigned long)s_req.crc);
-#if APP_NET_ETH
         (void)ota_eth_send_ack(final_seq, final_seq * OTA_CHUNK_SIZE, 6u);
-#endif
         return ota_fail();
     }
 
     if (meta_write(OTA_ST_READY, s_req.size, crc) != 0)
     {
         log_printf("[OTA] meta write failed\r\n");
-#if APP_NET_ETH
         (void)ota_eth_send_ack(final_seq, final_seq * OTA_CHUNK_SIZE, 7u);
-#endif
         return ota_fail();
     }
 
     s_ota_progress = 100u;
     s_ota_state = APP_OTA_READY;
-#if APP_NET_ETH
     /* READY 已落盘，即使最终 ACK 丢失也必须继续复位。 */
     if (ota_eth_send_ack(final_seq, s_req.size, 0u))
         log_printf("[OTA] final ACK failed\r\n");
     uint32_t t = xTaskGetTickCount();
     while (!s_closed && !s_err && xTaskGetTickCount() - t < pdMS_TO_TICKS(500))
     {
-        MX_LWIP_Process();
+        network_poll();
         vTaskDelay(1);
     }
     ota_eth_reset();
-#endif
     log_printf("[OTA] ready, reboot to apply\r\n");
     vTaskDelay(pdMS_TO_TICKS(200));
     NVIC_SystemReset();

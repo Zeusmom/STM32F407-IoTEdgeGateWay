@@ -27,6 +27,8 @@
 #include "app_msg.h"
 #include "app_pack.h"
 #include "app_cloud.h"
+#include "network_task.h"
+#include "runtime_config.h"
 #include "app_config.h"
 #include "bsp_iwdg.h"
 #include "main.h"
@@ -111,13 +113,6 @@ static void probe_report(void)         { }
 #define SENSOR_EN_BH1750     1
 #define SENSOR_EN_AHT20      1
 #define SENSOR_EN_BMP280     1
-/* 以太网启用后 PA2(MDIO) 被占，板载 MAX485 的 USART2 不可用；
- * 待外接 MAX485 模块并改到 UART4(PC10/PC11) 后再置 1。 */
-#if APP_NET_ETH
-#define SENSOR_EN_RS485      0
-#else
-#define SENSOR_EN_RS485      1   /* KTH2-R Modbus RTU（USART2 + PG6 方向控制） */
-#endif
 
 /* ====================== 采样节拍（Step35 提速） ========================== */
 /* AHT20 转换固定 80ms，是单拍硬下限；其它通道塞进该窗口后单拍约 85ms。
@@ -315,7 +310,6 @@ static void vSensorTask(void *pvParameters)
                (unsigned)RS485_ADDR);
 #endif
     probe_set(PROBE_STAGE, 3u);
-    app_pack_init();   /* Step15：cJSON 钩子挂 FreeRTOS 堆 */
 
     probe_set(PROBE_STAGE, 4u);
 #if STORAGE_SELFTEST_EN
@@ -766,7 +760,7 @@ static const app_task_def_t s_task_table[] =
     /* fn            name       stack  prio */
     { vKeyTask,     "key",     512,   2 },   /* 需容纳 log_printf/vsnprintf */
     { vSensorTask,  "sensor",  512,   2 },
-    { vCloudTask,   "cloud",  1024,   2 },   /* Step14：ESP8266 AT + 手搓 MQTT（USART6） */
+    { vNetworkTask, "cloud",  1024,   2 },   /* RK 诊断协议固定读取 stack_words.cloud */
     { vGuiTask,     "gui",    2048,   1 },   /* LVGL：调用链深 + 绘制局部量，8KB 栈 */
     { vWatchdogTask,"wdg",     256,   1 },   /* 1s 喂狗，IWDG 约 8s 超时 */
 };
@@ -825,7 +819,8 @@ void app_tasks_create(void)
 {
     log_reset_cause();
     probe_report();
-    app_cloud_cfg_init();   /* 读 AT24C02：云端档位 + 上报周期（须在 GUI 建页前完成） */
+    runtime_config_init();   /* 在 GUI 建页前从 AT24C02 读取上报周期 */
+    app_pack_init();         /* 所有任务创建前注册 cJSON 的 FreeRTOS 堆钩子 */
 
     for (uint32_t i = 0; i < sizeof(s_task_table) / sizeof(s_task_table[0]); i++)
     {

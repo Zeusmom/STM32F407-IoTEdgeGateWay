@@ -20,10 +20,9 @@
 
 /* 以太网启用后 PA2 被 ETH_MDIO 占用，板载 MAX485 的 USART2 不可用。
  * 待外接 MAX485 模块并改到 UART4(PC10/PC11) 后，把 huart2 换掉即可复用本驱动。 */
-#if !APP_NET_ETH
+#if SENSOR_EN_RS485
 
-/* 以太网版在 CubeMX 里禁用了 USART2（PA2 让位 ETH_MDIO），因此这里自建实例，
- * WiFi 版不再依赖 CubeMX 生成的 huart2 / MX_USART2_UART_Init / 中断服务函数。 */
+/* 当前驱动自行初始化 USART2，迁移串口前不得与 ETH_MDIO 同时启用。 */
 UART_HandleTypeDef huart2;
 
 static void rs485_uart2_hw_init(void)
@@ -258,4 +257,4 @@ void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
         s_rx_done = 1u;
     }
 }
-#endif /* !APP_NET_ETH */
+#endif /* SENSOR_EN_RS485 */

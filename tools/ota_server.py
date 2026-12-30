@@ -1,74 +1,127 @@
 #!/usr/bin/env python3
-r"""
-OTA 固件服务器：等待 ESP8266 连接，然后发送应用 bin。
-
-用法：
-  python tools\ota_server.py --port 9000 --file .codebuddy\build_out\IoTEdgeGateway.bin
-
-启动后会打印：
-  size=... crc=0x...
-  {"cmd":"ota","host":"192.168.1.10","port":9000,"size":...,"crc":"0x..."}
-
-把最后一行 JSON 贴到巴法云对应主题的发送框即可。
-"""
+"""Standalone TCP sender for the STM32 chunk1 OTA protocol."""
 
 import argparse
+from ipaddress import IPv4Address
 import json
 import os
 import socket
+import struct
 import sys
+from typing import Iterator
 import zlib
+
+BLOCK_SIZE = 4096
+FRAME_MAGIC = 0x4F544133
+ACK_MAGIC = 0x4F544134
+MAX_IMAGE_SIZE = 960 * 1024
+
+
+def recv_exact(conn: socket.socket, size: int) -> bytes:
+    result = bytearray()
+    while len(result) < size:
+        part = conn.recv(size - len(result))
+        if not part:
+            raise ConnectionError(f"EOF after {len(result)} of {size} bytes")
+        result.extend(part)
+    return bytes(result)
+
+
+def transfer_connection(conn: socket.socket, data: bytes, offset: int) -> Iterator[int]:
+    """Yield each confirmed offset so a later disconnect cannot lose progress."""
+    for pos in range(offset, len(data), BLOCK_SIZE):
+        seq = pos // BLOCK_SIZE
+        block = data[pos:pos + BLOCK_SIZE]
+        header = struct.pack("<IIIHH", FRAME_MAGIC, seq, pos, len(block), 0)
+        frame = header + block
+        frame += struct.pack("<I", zlib.crc32(frame) & 0xFFFFFFFF)
+
+        for attempt in range(3):
+            conn.sendall(frame)
+            magic, ack_seq, next_offset, code = struct.unpack("<IIII", recv_exact(conn, 16))
+            if magic != ACK_MAGIC or ack_seq != seq:
+                raise RuntimeError(f"invalid ACK magic/sequence: {magic:#x}/{ack_seq}")
+            if code == 3 and next_offset == pos:
+                continue
+            if code != 0 or next_offset != pos + len(block):
+                raise RuntimeError(f"device ACK code={code}, next={next_offset}")
+            yield next_offset
+            break
+        else:
+            raise RuntimeError(f"chunk {seq} CRC retry limit exceeded")
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="OTA firmware TCP server")
-    parser.add_argument("--file", default=r".codebuddy\build_out\IoTEdgeGateway.bin",
-                        help="application bin path")
-    parser.add_argument("--port", type=int, default=9000, help="listen port")
-    parser.add_argument("--host", default="192.168.1.10",
-                        help="PC IPv4 written into the OTA command")
+    parser = argparse.ArgumentParser(description="STM32 chunk1 OTA sender")
+    parser.add_argument("--file", required=True, help="application binary")
+    parser.add_argument("--port", type=int, default=9000)
+    parser.add_argument("--host", type=IPv4Address, default="192.168.10.1",
+                        help="IPv4 address included in the device command")
+    parser.add_argument("--bind", help="local listen address (default: --host)")
+    parser.add_argument("--cmd-id", type=int, required=True,
+                        help="positive command ID, unique for the RK broker")
     args = parser.parse_args()
 
+    if not 1 <= args.cmd_id <= 0x7FFFFFFF or not 1 <= args.port <= 65535:
+        parser.error("cmd-id and port must be positive and in range")
     path = os.path.abspath(args.file)
-    if not os.path.isfile(path):
-        print(f"file not found: {path}", file=sys.stderr)
+    try:
+        with open(path, "rb") as image_file:
+            data = image_file.read()
+    except OSError as exc:
+        print(f"cannot read image: {exc}", file=sys.stderr)
         return 1
 
-    with open(path, "rb") as f:
-        data = f.read()
+    if not 8 <= len(data) <= MAX_IMAGE_SIZE:
+        print(f"invalid application image size: {len(data)}", file=sys.stderr)
+        return 1
+    sp, pc = struct.unpack_from("<II", data)
+    if not 0x20000000 <= sp <= 0x20020000 or not (pc & 1) or not (
+            0x08010000 <= (pc & ~1) < 0x08010000 + len(data)):
+        print("application vector table is invalid", file=sys.stderr)
+        return 1
 
-    size = len(data)
     crc = zlib.crc32(data) & 0xFFFFFFFF
+    command = {"cmd_id": args.cmd_id, "cmd": "ota", "proto": "chunk1",
+               "host": str(args.host), "port": args.port, "size": len(data),
+               "crc": f"0x{crc:08X}"}
+    print(f"file: {path}\nsize: {len(data)}\ncrc32: 0x{crc:08X}")
 
-    print(f"file : {path}")
-    print(f"size : {size}")
-    print(f"crc  : 0x{crc:08X}")
-    cmd = {
-        "cmd": "ota",
-        "host": args.host,
-        "port": args.port,
-        "size": size,
-        "crc": f"0x{crc:08X}",
-    }
-    print("command:")
-    print(json.dumps(cmd, separators=(",", ":")))
-    print()
-    print(f"listening on 0.0.0.0:{args.port}, waiting for ESP8266...")
+    acknowledged = 0
+    reconnects = 0
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind((args.bind or str(args.host), args.port))
+        server.listen(2)
+        server.settimeout(45)
+        print(f"listening on {server.getsockname()}, publish to edge/cmd:")
+        print(json.dumps(command, separators=(",", ":")), flush=True)
+        while acknowledged < len(data):
+            try:
+                conn, peer = server.accept()
+            except OSError as exc:
+                print(f"accept failed: {exc}", file=sys.stderr)
+                return 1
+            print(f"device connected: {peer[0]}:{peer[1]} from offset {acknowledged}")
+            try:
+                with conn:
+                    conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    conn.settimeout(6)
+                    for end in transfer_connection(conn, data, acknowledged):
+                        acknowledged = end
+                        print(f"device ACK: {acknowledged}/{len(data)}")
+            except OSError as exc:
+                reconnects += 1
+                print(f"connection interrupted at {acknowledged}: {exc}")
+                if reconnects > 2:
+                    print("reconnect limit exceeded", file=sys.stderr)
+                    return 1
+                server.settimeout(8)
+            except RuntimeError as exc:
+                print(f"transfer failed: {exc}", file=sys.stderr)
+                return 1
 
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(("0.0.0.0", args.port))
-    srv.listen(1)
-
-    conn, addr = srv.accept()
-    print(f"connected: {addr[0]}:{addr[1]}, sending {size} bytes...")
-    try:
-        conn.sendall(data)
-        print("send done")
-    finally:
-        conn.close()
-        srv.close()
-
+    print(f"device accepted {acknowledged} bytes; check edge/diag for boot confirmation")
     return 0
 
 

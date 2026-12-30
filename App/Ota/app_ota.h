@@ -1,7 +1,7 @@
 /**
   ******************************************************************************
   * @file    app_ota.h
-  * @brief   OTA 下载：巴法云下发请求 -> ESP8266 TCP 拉取固件 -> W25Q 暂存
+  * @brief   OTA 下载：RK3568 下发请求 -> TCP chunk1 拉取固件 -> W25Q 暂存
   ******************************************************************************
   */
 #ifndef APP_OTA_H
@@ -24,11 +24,10 @@ uint32_t app_ota_get_progress(void);
 /* 下行命令注册请求；参数校验失败时只打印日志 */
 void app_ota_request(const char *host, uint16_t port, uint32_t size, uint32_t crc);
 
-/* 是否有待执行的 OTA 请求（cloud_online 每 tick 检查） */
+/* 是否有待执行的 OTA 请求（网络任务主循环检查） */
 int app_ota_pending(void);
 
-/* 执行 OTA：网口保留 MQTT，AT 关闭 MQTT；暂存、校验、写 READY、复位。
- * 成功不返回；失败返回 -1，由云端状态机重新连接。 */
+/* 下载期间继续轮询网络，暂存、校验、写 READY、复位。成功不返回，失败返回 -1。 */
 int app_ota_run(void);
 void app_ota_boot_init(void);
 uint32_t app_ota_boot_state(void);

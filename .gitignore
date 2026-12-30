@@ -1,5 +1,6 @@
 # CubeIDE / 命令行构建产物
 Debug/
+Release/
 build/
 .codebuddy/
 
@@ -12,13 +13,14 @@ Bootloader/build_out/
 .settings/
 
 # 临时文件
+__pycache__/
 *.tmp
 *.bak
 
-# 本机私有配置（WiFi 密码 / MQTT 私钥）
+# 本机私有配置（MQTT 凭据）
 App/Config/app_secrets.h
 
-# 网页服务：巴法云模式脚本含私钥，不入库
+# 旧版网页脚本可能含私钥，继续忽略
 tools/web/start_bemfa.bat
 
 # 本地过程记录与调试配置，不进入公开发布

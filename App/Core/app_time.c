@@ -92,7 +92,7 @@ int app_time_set_beijing_frac(uint32_t utc_sec, uint16_t frac_ms)
 
 int app_time_set_beijing(uint32_t utc_sec)
 {
-    /* 没有小数部分的调用方（WiFi 版 AT 授时）沿用旧行为：可能滞后最多 1s */
+    /* 整秒时间戳没有毫秒补偿。 */
     return app_time_set_beijing_frac(utc_sec, 0u);
 }
 
