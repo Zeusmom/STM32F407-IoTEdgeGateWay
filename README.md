@@ -2,7 +2,7 @@
 
 **v0.17 · 以太网固件**：[烧录与构建说明](RELEASE.md) · [STM32 固件仓库](https://github.com/Zeusmom/STM32F407-IoTEdgeGateWay) · [配套 RK3568 网关、Web 与 Qt](https://github.com/Zeusmom/RK3568-Iot-GateWay)
 
-STM32F407ZGT6 通过 LAN8720A 直连 RK3568，使用 lwIP 实现 MQTT 上报、SNTP 授时与 TCP 分块升级。v0.17 包含任务与设备业务拆分、五页 GUI 模块化、结构化日志及加强的 OTA 首启确认。该版本已完成本地构建和主机回归，实板验证待进行。
+STM32F407ZGT6 通过 LAN8720A 直连 RK3568，使用 lwIP 实现 MQTT 上报、SNTP 授时与 TCP 分块升级。v0.17 包含任务与设备业务拆分、五页 GUI 模块化、结构化日志及加强的 OTA 首启确认。该版本已通过实板 OTA；长时稳定性测试待进行。
 
 ## 主要功能
 
