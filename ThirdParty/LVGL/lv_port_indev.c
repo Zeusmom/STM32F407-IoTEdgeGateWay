@@ -8,7 +8,7 @@
   */
 #include "lv_port_indev.h"
 #include "bsp_touch.h"
-#include "bsp_uart.h"
+#include "bsp_log.h"
 
 static lv_indev_drv_t s_indev_drv;
 static uint8_t        s_pressed;
@@ -53,7 +53,7 @@ void lv_port_indev_init(void)
     /* 参数无效/首次使用会在此自动进四点校准（开机按住 KEY0 强制重校准） */
     if (touch_init() != 0)
     {
-        log_printf("[GUI] touch calib failed, raw mode\r\n");
+        LOG_WARN("[GUI] touch calib failed, raw mode\r\n");
     }
 
     lv_indev_drv_init(&s_indev_drv);

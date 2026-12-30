@@ -1,10 +1,15 @@
 #ifndef APP_CONFIG_H
 #define APP_CONFIG_H
 
-/* Fixed Ethernet connection to RK3568. B1 must be ON for RMII REF_CLK. */
+/* 以太网直连 RK3568，B1 拨到开以接通 RMII 参考时钟。 */
 #include "app_secrets.h"
 
-#define APP_FW_VERSION "v0.15"
+#define APP_FW_VERSION "v0.16"
+
+/* 仿真构建可通过编译参数切换，默认采集真实传感器。 */
+#ifndef SENSOR_SIMULATE
+#define SENSOR_SIMULATE 0
+#endif
 
 #define NET_LOCAL_IP      "192.168.10.2"
 #define NET_GATEWAY_IP    "192.168.10.1"
@@ -21,13 +26,13 @@
 #define EDGE_MQTT_ACK_TOPIC  "edge/ack"
 #endif
 
-/* lwIP DNS is disabled; use static IPv4 addresses for SNTP. */
+/* 未启用域名解析，授时服务器使用固定 IPv4 地址。 */
 #define NTP_PORT  123u
 #define NTP_IP_1  NET_GATEWAY_IP
 #define NTP_IP_2  "203.107.6.88"
 #define NTP_IP_3  "120.25.115.20"
 
-/* PA2 is ETH_MDIO, so the board USART2/MAX485 path is disabled. */
+/* PA2 用于以太网管理接口，关闭板载串口 2 的收发器。 */
 #define SENSOR_EN_RS485   0
 #define RS485_ADDR        1u
 #define RS485_BAUD        9600u

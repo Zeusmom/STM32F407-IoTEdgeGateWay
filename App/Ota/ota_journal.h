@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <string.h>
 
-/* Both targets provide read/write/erase adapters returning zero on success. */
+/* 应用和引导程序分别提供读写擦除接口，成功时返回零。 */
 typedef struct {
     ota_meta_t current;
     uint32_t next_addr;
@@ -34,7 +34,7 @@ static int ota_load(ota_journal_t *j)
     return 0;
 }
 
-/* Preserve the newest sector until the other one has been verified. */
+/* 另一扇区通过回读校验前，保留最新有效记录所在的扇区。 */
 static int ota_commit(ota_journal_t *j, uint32_t state)
 {
     ota_meta_t m = j->current, check;

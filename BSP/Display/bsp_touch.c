@@ -18,7 +18,7 @@
 #include "bsp_i2c_at24c02.h"
 #include "bsp_gpio.h"
 #include "bsp_lcd.h"
-#include "bsp_uart.h"
+#include "bsp_log.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <math.h>
@@ -210,12 +210,12 @@ static void cal_save(void)
 
     if (at24c02_write(CAL_EE_ADDR, buf, CAL_SIZE) != AT24C02_OK)
     {
-        log_printf("[TOUCH] cal save FAIL: eeprom write error\r\n");
+        LOG_ERROR("[TOUCH] cal save FAIL: eeprom write error\r\n");
         return;
     }
     if (at24c02_read(CAL_EE_ADDR, buf, CAL_SIZE) != AT24C02_OK)
     {
-        log_printf("[TOUCH] cal save FAIL: eeprom read error\r\n");
+        LOG_ERROR("[TOUCH] cal save FAIL: eeprom read error\r\n");
         return;
     }
     /* 读回再校验一次，确认 EEPROM 真的存住了 */
@@ -223,7 +223,7 @@ static void cal_save(void)
     s_cal_valid = (crc == cal_crc16(buf, 4u + 6u * 4u)) ? 1u : 0u;
     if (s_cal_valid == 0u)
     {
-        log_printf("[TOUCH] cal save FAIL: verify mismatch\r\n");
+        LOG_ERROR("[TOUCH] cal save FAIL: verify mismatch\r\n");
     }
 }
 
@@ -326,6 +326,13 @@ static void cal_clear_cross(int16_t cx, int16_t cy)
     }
 }
 
+static void (*s_progress)(void);
+
+void touch_set_progress_callback(void (*callback)(void))
+{
+    s_progress = callback;
+}
+
 static uint8_t cal_wait_release(void)
 {
     uint8_t released = 0;
@@ -339,6 +346,7 @@ static uint8_t cal_wait_release(void)
             released = 1;
             break;
         }
+        if (s_progress && t % 100u == 0u) s_progress();
         vTaskDelay(pdMS_TO_TICKS(3));
     }
     return released ? 0u : 1u;
@@ -389,30 +397,31 @@ uint8_t touch_calibrate(void)
                     adx[i] = rx; ady[i] = ry;
                     got = 1;
                 }
+                if (s_progress && t % 100u == 0u) s_progress();
                 vTaskDelay(pdMS_TO_TICKS(3));
             }
             if (!got)
             {
-                log_printf("[TOUCH] cal aborted (press timeout)\r\n");
+                LOG_WARN("[TOUCH] cal aborted (press timeout)\r\n");
                 return 1;
             }
 
             if (cal_wait_release() != 0u)                      /* ≤3s 等释放 */
             {
-                log_printf("[TOUCH] cal aborted (release timeout, release within 3s)\r\n");
+                LOG_WARN("[TOUCH] cal aborted (release timeout, release within 3s)\r\n");
                 return 1;
             }
 
             if (!cal_point_sane(i, adx, ady))
             {
-                log_printf("[TOUCH] point %u bad sample adc=(%d,%d), press the cross again\r\n",
+                LOG_WARN("[TOUCH] point %u bad sample adc=(%d,%d), press the cross again\r\n",
                            (unsigned)(i + 1), adx[i], ady[i]);
                 continue;                                      /* 松手后重画十字重按 */
             }
             accepted = 1;
         }
         cal_clear_cross(sx[i], sy[i]);
-        log_printf("[TOUCH] cal point %u/4 (%s): ok adc=(%d,%d)\r\n",
+        LOG_DEBUG("[TOUCH] cal point %u/4 (%s): ok adc=(%d,%d)\r\n",
                    (unsigned)(i + 1), name[i], adx[i], ady[i]);
     }
 
@@ -432,8 +441,8 @@ uint8_t touch_calibrate(void)
         float err = sqrtf(ex * ex + ey * ey);
         if (err > 40.0f)
         {
-            log_printf("[TOUCH] cal quality poor @point %u (err=%.0fpx), redo calibration\r\n",
-                       (unsigned)(i + 1), (double)err);
+            LOG_WARN("[TOUCH] cal quality poor @point %u (err=%upx), redo calibration\r\n",
+                     (unsigned)(i + 1), (unsigned)(err + 0.5f));
             return 1;
         }
     }
@@ -443,7 +452,7 @@ uint8_t touch_calibrate(void)
     s_cal.magic = CAL_MAGIC;
     cal_save();
 
-    log_printf("[TOUCH] calibration saved to EEPROM\r\n");
+    LOG_INFO("[TOUCH] calibration saved to EEPROM\r\n");
     lcd_clear(LCD_BLACK);
     return s_cal_valid ? 0u : 1u;
 }
@@ -457,16 +466,16 @@ uint8_t touch_init(void)
     /* 开机按住 KEY0 强制重校准（参数丢失时也会自动进） */
     if (KEY0_DOWN())
     {
-        log_printf("[TOUCH] KEY0 held, force recalibration\r\n");
+        LOG_INFO("[TOUCH] KEY0 held, force recalibration\r\n");
         return touch_calibrate();
     }
 
     if (cal_load() != 0u)
     {
-        log_printf("[TOUCH] no valid calib data, start 4-point calibration\r\n");
+        LOG_INFO("[TOUCH] no valid calib data, start 4-point calibration\r\n");
         return touch_calibrate();
     }
-    log_printf("[TOUCH] calib loaded from EEPROM\r\n");
+    LOG_INFO("[TOUCH] calib loaded from EEPROM\r\n");
     return 0;
 }
 

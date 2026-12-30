@@ -11,7 +11,7 @@
   */
 #include "bsp_rs485.h"
 #include "app_config.h"
-#include "bsp_uart.h"
+#include "bsp_log.h"
 #include "main.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -120,7 +120,7 @@ static void rs485_log_hex(const char *tag, const uint8_t *p, uint16_t n)
         pos += snprintf(line + pos, sizeof(line) - (size_t)pos, " %02X", p[i]);
     }
     (void)snprintf(line + pos, sizeof(line) - (size_t)pos, "\r\n");
-    log_printf("%s", line);
+    LOG_TRACE("%s", line);
 }
 #endif
 

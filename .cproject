@@ -73,6 +73,12 @@
 									<listOptionValue builtIn="false" value="../BSP/Storage"/>
 									<listOptionValue builtIn="false" value="../App"/>
 									<listOptionValue builtIn="false" value="../App/Core"/>
+									<listOptionValue builtIn="false" value="../App/Device"/>
+									<listOptionValue builtIn="false" value="../App/Diagnostics"/>
+									<listOptionValue builtIn="false" value="../App/Health"/>
+									<listOptionValue builtIn="false" value="../App/Input"/>
+									<listOptionValue builtIn="false" value="../App/Sensor"/>
+									<listOptionValue builtIn="false" value="../App/Time"/>
 									<listOptionValue builtIn="false" value="../App/Config"/>
 									<listOptionValue builtIn="false" value="../App/Cloud"/>
 									<listOptionValue builtIn="false" value="../App/Network"/>
@@ -80,9 +86,8 @@
 									<listOptionValue builtIn="false" value="../App/Storage"/>
 									<listOptionValue builtIn="false" value="../App/Ota"/>
 									<listOptionValue builtIn="false" value="../App/Gui"/>
-									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/ThirdParty}&quot;"/>
-									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/ThirdParty/LVGL}&quot;"/>
-									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/ThirdParty/cJSON}&quot;"/>
+									<listOptionValue builtIn="false" value="../ThirdParty/LVGL"/>
+									<listOptionValue builtIn="false" value="../ThirdParty/cJSON"/>
 								</option>
 								<inputType id="com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.c.compiler.input.c.697389890" superClass="com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.c.compiler.input.c"/>
 							</tool>
@@ -181,6 +186,12 @@
 									<listOptionValue builtIn="false" value="../BSP/Storage"/>
 									<listOptionValue builtIn="false" value="../App"/>
 									<listOptionValue builtIn="false" value="../App/Core"/>
+									<listOptionValue builtIn="false" value="../App/Device"/>
+									<listOptionValue builtIn="false" value="../App/Diagnostics"/>
+									<listOptionValue builtIn="false" value="../App/Health"/>
+									<listOptionValue builtIn="false" value="../App/Input"/>
+									<listOptionValue builtIn="false" value="../App/Sensor"/>
+									<listOptionValue builtIn="false" value="../App/Time"/>
 									<listOptionValue builtIn="false" value="../App/Config"/>
 									<listOptionValue builtIn="false" value="../App/Cloud"/>
 									<listOptionValue builtIn="false" value="../App/Network"/>
@@ -192,12 +203,9 @@
 									<listOptionValue builtIn="false" value="../Drivers/STM32F4xx_HAL_Driver/Inc/Legacy"/>
 									<listOptionValue builtIn="false" value="../Drivers/CMSIS/Device/ST/STM32F4xx/Include"/>
 									<listOptionValue builtIn="false" value="../Drivers/CMSIS/Include"/>
-									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/FreeRTOS/Inc}&quot;"/>
-									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/ThirdParty/LVGL/src}&quot;"/>
-									<listOptionValue builtIn="false" value="/IoTEdgeGateway/ThirdParty/LVGL"/>
-									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/IoTEdgeGateway/ThirdParty/cJSON}&quot;"/>
-									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/ThirdParty}&quot;"/>
-									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/ThirdParty/LVGL}&quot;"/>
+									<listOptionValue builtIn="false" value="../FreeRTOS/Inc"/>
+									<listOptionValue builtIn="false" value="../ThirdParty/LVGL"/>
+									<listOptionValue builtIn="false" value="../ThirdParty/cJSON"/>
 								</option>
 								<inputType id="com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.c.compiler.input.c.365978042" superClass="com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.c.compiler.input.c"/>
 							</tool>

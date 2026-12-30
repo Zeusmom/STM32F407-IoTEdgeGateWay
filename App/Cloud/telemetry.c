@@ -2,9 +2,10 @@
 #include "runtime_config.h"
 #include "app_msg.h"
 #include "app_offline.h"
+#include "app_ota.h"
 #include "app_pack.h"
 #include "eth_mqtt.h"
-#include "bsp_uart.h"
+#include "bsp_log.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <string.h>
@@ -21,6 +22,7 @@ typedef enum
 
 static tx_state_t s_live_state;
 static tx_state_t s_replay_state;
+static uint8_t s_live_acked;
 static uint32_t s_last_sample_tick;
 static uint32_t s_live_tick;
 static uint32_t s_replay_tick;
@@ -39,7 +41,7 @@ static void cache_frame(const char *json, int length)
     int result = offline_cache_push(json, length);
     if (result != 0 || offline_cache_count() == 1u)
     {
-        log_printf("[CACHE] save rc=%d pending=%lu\r\n",
+        LOG_INFO("[CACHE] save rc=%d pending=%lu\r\n",
                    result, (unsigned long)offline_cache_count());
     }
 }
@@ -57,14 +59,14 @@ static void replay_step(uint32_t now, uint8_t online)
     static const char prefix[] = "{\"replay\":true,";
     static char packet[sizeof(prefix) + 241u];
     const uint16_t prefix_length = (uint16_t)(sizeof(prefix) - 1u);
-    /* The prefix's trailing comma replaces the original opening brace. */
+    /* 前缀以逗号结尾，拼接时跳过原报文的左花括号。 */
     char *json = packet + prefix_length - 1u;
     int length;
 
     if (s_replay_state == TX_ACK)
     {
-        if (offline_cache_pop() != 0) log_printf("[CACHE] pop failed\r\n");
-        else if (offline_cache_count() == 0u) log_printf("[CACHE] drained\r\n");
+        if (offline_cache_pop() != 0) LOG_WARN("[CACHE] pop failed\r\n");
+        else if (offline_cache_count() == 0u) LOG_INFO("[CACHE] drained\r\n");
         s_replay_state = TX_IDLE;
     }
     if (!online || s_replay_state == TX_FAILED) s_replay_state = TX_IDLE;
@@ -83,10 +85,15 @@ static void replay_step(uint32_t now, uint8_t online)
     }
 }
 
+int telemetry_live_acked(void)
+{
+    return s_live_acked;
+}
+
 void telemetry_step(uint32_t now, uint8_t online)
 {
     uint32_t interval = pdMS_TO_TICKS(runtime_config_interval_s() * 1000u);
-    uint8_t due = (uint8_t)(now - s_last_sample_tick >= interval);
+    if (!online) s_live_acked = 0u;
 
     if (s_live_state == TX_FAILED || (s_live_state == TX_WAIT && !online))
     {
@@ -95,10 +102,17 @@ void telemetry_step(uint32_t now, uint8_t online)
     }
     else if (s_live_state == TX_ACK)
     {
+        s_live_acked = online;
         s_live_state = TX_IDLE;
     }
 
-    if (due)
+    /* 长周期可达 300 秒。试运行联网后，首个实时 PUBACK 前最多等 5 秒，
+     * 不改持久化配置，也不因等待中的报文额外写缓存。 */
+    if (online && !s_live_acked && s_live_state == TX_IDLE && app_ota_trial_active() &&
+        interval > pdMS_TO_TICKS(5000u))
+        interval = pdMS_TO_TICKS(5000u);
+
+    if (now - s_last_sample_tick >= interval)
     {
         sensor_msg_t message;
         char pending[APP_PACK_JSON_SIZE];

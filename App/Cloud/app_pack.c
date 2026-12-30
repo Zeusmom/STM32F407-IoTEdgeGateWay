@@ -1,16 +1,4 @@
-/**
-  ******************************************************************************
-  * @file    app_pack.c
-  * @brief   应用层 JSON 封包实现（Step15）
-  *
-  *  设计要点：
-  *  - cJSON 内存钩子挂 FreeRTOS 堆（heap_4）：cJSON 分配可统计、碎片可控，
-  *    避免 newlib 默认堆与 FreeRTOS 堆混用
-  *  - 数值以字符串承载（"25.5"）：cJSON_CreateNumber 打印走 %g 需浮点
-  *    printf 支持（nano.specs 默认无），字符串方案零浮点依赖
-  *  - 传感器与网络任务各自持有独立缓冲，堆钩子在创建任务前注册一次
-  * ******************************************************************************
-  */
+#include "app_fixed.h"
 #include "app_pack.h"
 #include "app_time.h"
 #include "cJSON.h"
@@ -41,14 +29,11 @@ int app_pack_sensor_json(const sensor_msg_t *msg, char *out, uint32_t out_size)
         return -1;
     }
 
-    /* id：采样序号（OneNET 用来匹配 reply；字符串格式） */
     char id_str[12];
     snprintf(id_str, sizeof(id_str), "%lu", (unsigned long)msg->seq);
     cJSON_AddStringToObject(root, "id", id_str);
 
-    /* ts：UTC 秒，仅 RTC 已授时时带上。整数在 cJSON 里走 "%d" 分支，
-     * 不依赖浮点 printf；上位机可用它对齐时间轴，未授时则不带该字段。
-     * 另带 ms（0~999）：RTC 只到秒，毫秒由 tick 锚点推算，网关拼成 ts + ms/1000 */
+    /* 仅在授时后附带 UTC 秒和毫秒。 */
     {
         uint32_t ts = 0u;
         uint16_t ms = 0u;
@@ -71,9 +56,9 @@ int app_pack_sensor_json(const sensor_msg_t *msg, char *out, uint32_t out_size)
     if (msg->valid)
     {
         char val[16];
-        snprintf(val, sizeof(val), "%d.%d", msg->temp_int, msg->temp_dec);
+        app_format_x10(val, sizeof(val), msg->temp_x10);
         cJSON_AddStringToObject(params, "temp", val);
-        snprintf(val, sizeof(val), "%d.%d", msg->humi_int, msg->humi_dec);
+        app_format_x10(val, sizeof(val), msg->humi_x10);
         cJSON_AddStringToObject(params, "humi", val);
     }
     else
@@ -110,18 +95,10 @@ int app_pack_sensor_json(const sensor_msg_t *msg, char *out, uint32_t out_size)
     /* 外部 RS485 变送器温湿度（KTH2-R）：同样失败报 null，不伪造 0 */
     if (msg->rs_valid)
     {
-        int16_t rt = msg->rs_temp_x10;
-        const char *sg = (rt < 0) ? "-" : "";
-        if (rt < 0)
-        {
-            rt = (int16_t)(-rt);
-        }
-        snprintf(val, sizeof(val), "%s%d.%d", sg, rt / 10, rt % 10);
+        app_format_x10(val, sizeof(val), msg->rs_temp_x10);
         cJSON_AddStringToObject(params, "temp_ext", val);
 
-        snprintf(val, sizeof(val), "%u.%u",
-                 (unsigned)(msg->rs_humi_x10 / 10u),
-                 (unsigned)(msg->rs_humi_x10 % 10u));
+        app_format_x10(val, sizeof(val), msg->rs_humi_x10);
         cJSON_AddStringToObject(params, "humi_ext", val);
     }
     else
@@ -144,15 +121,4 @@ int app_pack_sensor_json(const sensor_msg_t *msg, char *out, uint32_t out_size)
     }
     cJSON_Delete(root);
     return len;
-}
-
-int app_pack_validate(const char *json)
-{
-    cJSON *root = cJSON_Parse(json);
-    if (root == NULL)
-    {
-        return -1;
-    }
-    cJSON_Delete(root);
-    return 0;
 }

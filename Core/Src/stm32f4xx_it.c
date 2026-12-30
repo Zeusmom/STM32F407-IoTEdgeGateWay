@@ -272,10 +272,19 @@ void fault_dump(uint32_t *stack, uint32_t exc_lr)
     volatile uint32_t hfsr = SCB->HFSR;
     volatile uint32_t bfar = SCB->BFAR;
 
-    log_printf("\r\n[FAULT] HardFault! exc_lr=%08lX\r\n", (unsigned long)exc_lr);
-    log_printf("[FAULT] PC =%08lX  LR=%08lX\r\n", (unsigned long)pc, (unsigned long)lr);
-    log_printf("[FAULT] CFSR=%08lX HFSR=%08lX BFAR=%08lX\r\n",
-               (unsigned long)cfsr, (unsigned long)hfsr, (unsigned long)bfar);
+    bsp_uart_fault_puts("\r\n[FAULT] HardFault! exc_lr=");
+    bsp_uart_fault_hex(exc_lr);
+    bsp_uart_fault_puts("\r\n[FAULT] PC=");
+    bsp_uart_fault_hex(pc);
+    bsp_uart_fault_puts(" LR=");
+    bsp_uart_fault_hex(lr);
+    bsp_uart_fault_puts("\r\n[FAULT] CFSR=");
+    bsp_uart_fault_hex(cfsr);
+    bsp_uart_fault_puts(" HFSR=");
+    bsp_uart_fault_hex(hfsr);
+    bsp_uart_fault_puts(" BFAR=");
+    bsp_uart_fault_hex(bfar);
+    bsp_uart_fault_puts("\r\n");
     for (;;)
     {
     }

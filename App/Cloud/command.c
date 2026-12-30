@@ -2,8 +2,8 @@
 #include "app_config.h"
 #include "app_ota.h"
 #include "app_tasks.h"
-#include "bsp_gpio.h"
-#include "bsp_uart.h"
+#include "device_control.h"
+#include "bsp_log.h"
 #include "eth_mqtt.h"
 #include "runtime_config.h"
 #include "cJSON.h"
@@ -24,8 +24,6 @@ static command_slot_t s_queue[COMMAND_QUEUE_DEPTH];
 static uint8_t s_read;
 static uint8_t s_write;
 static uint8_t s_count;
-static uint8_t s_beep_pulse;
-static TickType_t s_beep_deadline;
 
 int command_enqueue(const char *payload, uint16_t length)
 {
@@ -100,8 +98,8 @@ static void send_ack(int32_t id, const char *name, const char *status)
     cJSON_AddNumberToObject(ack, "cmd_id", id);
     cJSON_AddStringToObject(ack, "status", status);
     cJSON_AddStringToObject(ack, "cmd", name);
-    if (strcmp(name, "led") == 0) cJSON_AddNumberToObject(state, "led", LED0_IS_ON() ? 1 : 0);
-    if (strcmp(name, "beep") == 0) cJSON_AddNumberToObject(state, "beep", BEEP_IS_ON() ? 1 : 0);
+    if (strcmp(name, "led") == 0) cJSON_AddNumberToObject(state, "led", device_led_on());
+    if (strcmp(name, "beep") == 0) cJSON_AddNumberToObject(state, "beep", device_beep_on());
     cJSON_AddNumberToObject(state, "interval", runtime_config_interval_s());
     if (!cJSON_AddItemToObject(ack, "state", state))
     {
@@ -117,7 +115,7 @@ static void send_ack(int32_t id, const char *name, const char *status)
         if (length <= UINT16_MAX &&
             eth_mqtt_publish_ack(printed, (uint16_t)length) != 0)
         {
-            log_printf("[ACK] publish failed cmd_id=%ld\r\n", (long)id);
+            LOG_WARN("[ACK] publish failed cmd_id=%ld\r\n", (long)id);
         }
         cJSON_free(printed);
     }
@@ -126,7 +124,7 @@ static void send_ack(int32_t id, const char *name, const char *status)
 
 static void execute_command(const char *payload, uint16_t length)
 {
-    /* RK3568 commands are complete JSON objects with a positive correlation ID. */
+    /* 命令必须是完整的 JSON 对象，回执按正整数编号关联。 */
     if (memchr(payload, '\0', length) != NULL) return;
     cJSON *root = cJSON_ParseWithLengthOpts(payload, (size_t)length + 1u, NULL, 1);
     if (root == NULL) return;
@@ -150,7 +148,7 @@ static void execute_command(const char *payload, uint16_t length)
         int on;
         if (value_on(value, &on))
         {
-            if (on) LED0_ON(); else LED0_OFF();
+            device_led_set((uint8_t)on);
             status = "executed";
         }
     }
@@ -159,18 +157,7 @@ static void execute_command(const char *payload, uint16_t length)
         int on = 1;
         if (value == NULL || value_on(value, &on))
         {
-            if (on)
-            {
-                BEEP_ON();
-                s_beep_pulse = 1u;
-                s_beep_deadline = xTaskGetTickCount() + pdMS_TO_TICKS(200u);
-            }
-            else
-            {
-                s_beep_pulse = 0u;
-                BEEP_OFF();
-            }
-            status = "executed";
+            if (device_beep_test((uint8_t)on)) status = "executed";
         }
     }
     else if (strcmp(name, "interval") == 0)
@@ -210,7 +197,7 @@ static void execute_command(const char *payload, uint16_t length)
     }
     else
     {
-        log_printf("[CMD] unknown: %s\r\n", name);
+        LOG_WARN("[CMD] unknown: %s\r\n", name);
     }
 
     send_ack(id, name, status);
@@ -219,14 +206,9 @@ static void execute_command(const char *payload, uint16_t length)
 
 void command_step(uint8_t online)
 {
-    if (s_beep_pulse && (int32_t)(xTaskGetTickCount() - s_beep_deadline) >= 0)
-    {
-        s_beep_pulse = 0u;
-        BEEP_OFF();
-    }
     if (!online)
     {
-        /* Discard unexecuted commands from the previous MQTT session. */
+        /* 断线后丢弃旧会话中尚未执行的命令。 */
         s_read = s_write = s_count = 0u;
         return;
     }

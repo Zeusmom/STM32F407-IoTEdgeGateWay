@@ -1,4 +1,4 @@
-/* Copy to app_secrets.h and fill in private broker credentials. */
+/* 复制为 app_secrets.h 后填写本地服务器账号。 */
 #ifndef APP_SECRETS_H
 #define APP_SECRETS_H
 

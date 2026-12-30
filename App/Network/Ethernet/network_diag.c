@@ -4,10 +4,11 @@
 #include "app_msg.h"
 #include "app_offline.h"
 #include "app_ota.h"
+#include "telemetry.h"
 #include "app_tasks.h"
 #include "eth_mqtt.h"
 #include "eth_sntp.h"
-#include "bsp_uart.h"
+#include "bsp_log.h"
 #include "lwip/stats.h"
 #include <stdio.h>
 #include "FreeRTOS.h"
@@ -113,9 +114,10 @@ void network_diag_step(uint32_t now, uint8_t online, int sync_result)
     if (written <= 0 || (size_t)written >= left ||
         eth_mqtt_publish_diag(json, (uint16_t)(p - json + written)) != 0)
     {
-        log_printf("[DIAG] skipped\r\n");
+        LOG_WARN("[DIAG] skipped\r\n");
     }
-    else if (fresh)
+    else if (fresh && (message.valid || message.press_valid || message.lux_valid) &&
+             telemetry_live_acked())
     {
         app_ota_confirm_boot();
     }

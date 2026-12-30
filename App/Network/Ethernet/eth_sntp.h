@@ -14,7 +14,7 @@ typedef struct
     uint32_t pbuf_frees;
 } eth_sntp_stats_t;
 
-/* Network task only. 1 = RTC updated, -1 = round failed, 0 = no new result. */
+/* 仅限网络任务：1 表示已校时，-1 表示本轮失败，0 表示暂无新结果。 */
 int eth_sntp_step(uint8_t link_up);
 void eth_sntp_get_stats(eth_sntp_stats_t *out);
 

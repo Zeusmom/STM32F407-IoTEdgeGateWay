@@ -1,4 +1,4 @@
-/* Exercise the network modules with simulated lwIP, GPIO, clocks and storage. */
+/* 模拟网络、引脚、时间和存储，验证命令与遥测。 */
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,18 +26,20 @@ struct mqtt_client_s { int allocated; };
 #define xTaskGetTickCount() tick
 #define taskENTER_CRITICAL() ((void)0)
 #define taskEXIT_CRITICAL() ((void)0)
-#define log_printf(...) ((void)0)
+#include "bsp_log.h"
+void log_write(log_level_t level, const char *fmt, ...) { (void)level; (void)fmt; }
 #define pvPortMalloc malloc
 #define vPortFree free
 #define LED0_IS_ON() led
 #define BEEP_IS_ON() beep
 #define LED0_ON() (led = 1)
 #define LED0_OFF() (led = 0)
+#define LED0_TOGGLE() (led = !led)
 #define BEEP_ON() (beep = 1)
 #define BEEP_OFF() (beep = 0)
 
 static uint32_t tick;
-static int led, beep, ota_pending, confirmed, write_error, writes, stale;
+static int led, beep, ota_pending, confirmed, write_error, writes, stale, trial, invalid;
 static uint8_t flash[W25_TOTAL_SIZE], eeprom[8];
 volatile uint32_t g_eth_rx_cnt, g_eth_tx_ok, g_eth_tx_err, g_eth_last_st, g_eth_errcode;
 
@@ -81,12 +83,14 @@ uint8_t app_sensor_fetch_latest(sensor_msg_t *msg, uint32_t *seq, uint32_t *lost
     (void)lost;
     *msg = (sensor_msg_t){.seq = ++*seq, .tick_ms = tick, .lux_valid = 1,
                           .lux = 24, .press_valid = 1, .press_pa = 103090};
+    if (invalid) msg->lux_valid = msg->press_valid = 0;
     return !stale;
 }
 int app_tasks_diag_json(char *buf, size_t cap)
 {
     return snprintf(buf, cap, "\"reset\":\"software\",\"heap_total\":32768,"
                     "\"heap_free\":14300,\"heap_min\":13000,\"lv_total\":65536,"
+                    "\"log_dropped\":0,"
                     "\"lv_free\":24000,\"stack_words\":{\"key\":362,\"sensor\":322,"
                     "\"cloud\":717,\"gui\":1538,\"wdg\":233}");
 }
@@ -96,6 +100,7 @@ uint32_t app_ota_boot_state(void) { return 0; }
 uint32_t app_ota_boot_crc(void) { return 0; }
 uint32_t app_ota_boot_seq(void) { return 0; }
 void app_ota_confirm_boot(void) { ++confirmed; }
+int app_ota_trial_active(void) { return trial; }
 int app_ota_pending(void) { return ota_pending; }
 void app_ota_request(const char *host, uint16_t port, uint32_t size, uint32_t crc)
 {
@@ -199,6 +204,8 @@ err_t mqtt_publish(mqtt_client_t *c, const char *topic, const void *payload,
     return ERR_OK;
 }
 
+#include "device_control.c"
+#include "alarm_service.c"
 #include "app_pack.c"
 #include "runtime_config.c"
 #include "command.c"
@@ -262,6 +269,7 @@ static void test_cache(void)
     }
     telemetry_step(tick, 1);
     offline_cache_init();
+    assert(!telemetry_live_acked()); /* Only replay PUBACKs in this session. */
     assert(!offline_cache_count());
     publish_error = ERR_MEM;
     tick = 5000;
@@ -392,6 +400,14 @@ static void test_commands(void)
     assert(beep && strstr(ack, "\"beep\":1"));
     tick += 200;
     command_step(0);
+    device_control_step();
+    assert(!beep);
+    /* 报警接管后，命令回执应反映实际输出，不能用普通关断请求静音。 */
+    alarm_update(&(sensor_msg_t){.valid = 1, .temp_x10 = -5});
+    receive("{\"cmd_id\":23,\"cmd\":\"beep\",\"val\":0}");
+    command_step(1);
+    assert(beep && strstr(ack, "rejected") && strstr(ack, "\"beep\":1"));
+    alarm_update(&(sensor_msg_t){0});
     assert(!beep);
     receive("{\"cmd_id\":21,\"cmd\":\"ota\",\"host\":\"192.168.10.1\",\"port\":9000,"
             "\"size\":445000,\"crc\":\"0xFEDCBA98\"}");
@@ -426,6 +442,21 @@ static void test_config(void)
 }
 static void test_diag(void)
 {
+    trial = 1;
+    runtime_config_set_interval_s(300);
+    s_last_sample_tick = tick;
+    assert(!telemetry_live_acked());
+    network_diag_step(tick, 1, 0);
+    assert(!confirmed);
+    tick += 5000;
+    telemetry_step(tick, 1);
+    assert(live.done && !telemetry_live_acked());
+    complete(&live, ERR_OK);
+    telemetry_step(tick, 1);
+    assert(telemetry_live_acked() && runtime_config_interval_s() == 300);
+    tick += 5000;
+    telemetry_step(tick, 1);
+    assert(!live.done);
     network_diag_step(tick, 1, 0);
     assert(strstr(diag, "\"sync_ok\":-1") && strstr(diag, "\"sync_age_s\":-1"));
     assert(strstr(diag, "\"cloud\":717") && confirmed == 1);
@@ -441,15 +472,37 @@ static void test_diag(void)
     network_diag_step(tick, 1, -1);
     assert(strstr(diag, "\"sync_ok\":0") && strstr(diag, "\"aht20\":-1") && confirmed == 2);
     stale = 0;
+    tick += 10000;
+    invalid = 1;
+    network_diag_step(tick, 1, 0);
+    assert(confirmed == 2);
+    invalid = 0;
     network_diag_step(tick, 0, 0);
     publish_error = ERR_MEM;
     network_diag_step(tick, 1, 0);
     assert(confirmed == 2);
+    telemetry_step(tick, 0);
+    assert(!telemetry_live_acked());
     puts("PASS: diagnostic JSON, sync age, freshness and OTA confirmation gating");
 }
+static void test_fixed(void)
+{
+    char json[APP_PACK_JSON_SIZE];
+    sensor_msg_t msg = {.seq = 1, .valid = 1, .temp_x10 = -5, .humi_x10 = 1000,
+                        .rs_valid = 1, .rs_temp_x10 = -23, .rs_humi_x10 = 7};
+    assert(app_pack_sensor_json(&msg, json, sizeof(json)) > 0);
+    assert(strstr(json, "\"temp\":\"-0.5\"") && strstr(json, "\"temp_ext\":\"-2.3\""));
+    assert(strstr(json, "\"humi\":\"100.0\"") && strstr(json, "\"humi_ext\":\"0.7\""));
+    msg.temp_x10 = INT16_MIN;
+    assert(app_pack_sensor_json(&msg, json, sizeof(json)) > 0);
+    assert(strstr(json, "\"temp\":\"-3276.8\""));
+    puts("PASS: fixed-point sensor JSON");
+}
+
 int main(void)
 {
     app_pack_init();
+    test_fixed();
     test_cache();
     test_session();
     test_commands();

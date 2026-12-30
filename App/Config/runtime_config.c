@@ -1,7 +1,7 @@
 #include "runtime_config.h"
 #include "app_config.h"
 #include "bsp_i2c_at24c02.h"
-#include "bsp_uart.h"
+#include "bsp_log.h"
 #include "FreeRTOS.h"
 #include "task.h"
 
@@ -24,14 +24,14 @@ void runtime_config_init(void)
 {
     uint8_t bytes[CONFIG_SIZE];
     if (at24c02_read(CONFIG_EE_ADDR, bytes, sizeof(bytes)) != AT24C02_OK) return;
-    /* v0.14 used byte 2 for the profile. Keep the saved interval from either. */
+    /* 兼容旧记录：忽略偏移 2 的档位字节，保留已保存的周期。 */
     if (bytes[0] != CONFIG_MAGIC0 || bytes[1] != CONFIG_MAGIC1 ||
         bytes[7] != config_sum(bytes, 7u)) return;
 
     uint32_t seconds = (uint32_t)bytes[3] | ((uint32_t)bytes[4] << 8);
     if (seconds < CLOUD_PUB_MIN_S || seconds > CLOUD_PUB_MAX_S) return;
     s_interval_ms = seconds * 1000u;
-    log_printf("[CFG] interval=%lus\r\n", (unsigned long)seconds);
+    LOG_INFO("[CFG] interval=%lus\r\n", (unsigned long)seconds);
 }
 
 uint32_t runtime_config_interval_s(void)
@@ -79,6 +79,6 @@ void runtime_config_step(void)
         taskENTER_CRITICAL();
         s_save_requested = 1u;
         taskEXIT_CRITICAL();
-        log_printf("[CFG] EEPROM write failed\r\n");
+        LOG_WARN("[CFG] EEPROM write failed\r\n");
     }
 }

@@ -1,8 +1,8 @@
 # STM32F407 IoT Edge Gateway
 
-**v0.15 · 以太网固件**：[烧录与构建说明](RELEASE.md) · [配套 RK3568 网关、Web 与 Qt](https://github.com/Zeusmom/RK3568-Iot-GateWay)
+**v0.16 · 以太网固件**：[烧录与构建说明](RELEASE.md) · [配套 RK3568 网关、Web 与 Qt](https://github.com/Zeusmom/RK3568-Iot-GateWay)
 
-STM32F407ZGT6 通过 LAN8720A 直连 RK3568，使用 lwIP 实现 MQTT 上报、SNTP 授时与 TCP 分块升级。v0.15 移除了 ESP8266/WiFi 固件路径，释放 USART6 和 PC6/PC7。已有设备保留原来的 MQTT 配置、上报周期、断网缓存和 OTA2 分区。
+STM32F407ZGT6 通过 LAN8720A 直连 RK3568，使用 lwIP 实现 MQTT 上报、SNTP 授时与 TCP 分块升级。v0.16 完成任务与设备业务拆分，统一传感器定点温湿度，并为看门狗加入任务健康检查。
 
 ## 主要功能
 
@@ -13,6 +13,8 @@ STM32F407ZGT6 通过 LAN8720A 直连 RK3568，使用 lwIP 实现 MQTT 上报、S
 - **断网续传**：W25Q128 尾部 4MB 环形缓存，掉电后可继续补传。
 - **OTA 升级**：独立 Bootloader、W25Q 固件暂存和备份、CRC32 校验、首次启动确认和失败回滚。
 - **系统保护**：FreeRTOS 任务运行监控、IWDG 独立看门狗。
+- **设备控制与报警**：按键、触摸和 MQTT 共享 LED/蜂鸣器控制；温湿度报警、静音与蜂鸣测试按优先级协调。
+- **任务健康检查**：传感器、GUI、按键和网络任务完成一轮工作后签到。MQTT 离线或传感器读数无效不会触发复位；持续 3 秒无进展时停止喂狗。
 
 ## 硬件资源
 
@@ -35,14 +37,20 @@ STM32F407ZGT6 通过 LAN8720A 直连 RK3568，使用 lwIP 实现 MQTT 上报、S
 ```text
 IoTEdgeGateway/
 ├─ App/
-│  ├─ Core/             任务、按键、传感器快照、RTC
+│  ├─ Core/             任务表、传感器快照与定点格式化
+│  ├─ Device/           设备控制与报警
+│  ├─ Diagnostics/      上电自检、探针与故障处理
+│  ├─ Health/           任务签到与看门狗
+│  ├─ Input/            物理按键任务
+│  ├─ Sensor/           传感器采样任务
+│  ├─ Time/             RTC 时间服务
 │  ├─ Config/           网络参数、私有配置模板、上报周期持久化
 │  ├─ Network/          vNetworkTask、network_poll
 │  │  └─ Ethernet/      MQTT 会话、非阻塞 SNTP、设备诊断
 │  ├─ Cloud/            命令队列与 ACK、实时与补传遥测、JSON、GUI 查询接口
 │  ├─ Storage/          断网缓存
-│  ├─ Ota/              应用侧 OTA、CRC 与元数据
-│  └─ Gui/              LVGL 页面
+│  ├─ Ota/              OTA 状态机、chunk1 传输、CRC 与元数据
+│  └─ Gui/              LVGL 控制器、任务和五个页面模块
 ├─ BSP/                 系统、传感器、显示与存储驱动
 ├─ Bootloader/          独立 Bootloader 与构建脚本
 ├─ Core/                CubeMX 启动与外设配置
@@ -57,6 +65,14 @@ IoTEdgeGateway/
 ```
 
 `vNetworkTask` 独占 lwIP raw API。`network_poll()` 依次处理协议栈、MQTT 会话、授时、命令、配置落盘、遥测和诊断。MQTT 回调只将完整命令入队或记录发送结果；网络任务每轮最多执行一条命令。OTA 由任务外层循环启动，擦除扇区和接收数据期间继续轮询，避免递归下载。FreeRTOS 任务名保留 `cloud`，兼容 RK 的 `stack_words.cloud`。
+
+采集任务按 500ms 绝对节拍发布完整快照，温度、湿度以 0.1 为单位存储；GUI、报警和网络各自维护消费序号。独立控制服务仲裁按键、界面、远程命令与报警蜂鸣请求。看门狗健康门限仅判断任务是否继续推进，网络断开、单个传感器离线和 OTA 试运行期间的正常轮询不会被误判为系统卡死。
+
+概览、控制、报警、云端和系统页面分别位于 `App/Gui/gui_page_*.c`。`gui_home.c` 负责导航、浮层和页面切换。各页独立持有控件，GUI 任务独占 LVGL 对象。
+
+日志通过 `bsp_log` 提供 ERROR/WARN/INFO/DEBUG/TRACE 等级、固定长度静态队列和单独输出任务。队列满或 UART 发送失败会计入丢弃数，`mem` 诊断会显示该计数。HardFault 与栈溢出处理使用不依赖调度器的 UART 直接输出。默认日志等级为 INFO。
+
+OTA 分为应用升级状态机与传输层：`app_ota.c` 管理元数据、整包 CRC、启动试运行确认及复位；`app_ota_transport.c` 独占 raw TCP `chunk1` 帧接收、分块校验、W25Q 暂存回读和 ACK。分块线格式与 RK3568 发送工具保持兼容。启动确认条件见[远程 OTA](#远程-ota)。
 
 ## 私有配置
 
@@ -73,7 +89,7 @@ notepad App/Config/app_secrets.h
 
 ### STM32CubeIDE
 
-导入工程根目录，选择 Debug 或 Release 构建应用。Bootloader 使用独立脚本。当前 `IoTEdgeGateway.ioc` 未完整描述手工维护的以太网配置。用 CubeMX 重新生成前请备份工程，启用 **Keep User Code when re-generating**，并核对生成后的 RMII、lwIP、`.cproject` 和中断配置。
+导入工程根目录，选择 Debug 或 Release 构建应用。Bootloader 使用独立脚本。当前 `IoTEdgeGateway.ioc` 未完整描述手工维护的以太网配置。用 CubeMX 重新生成前请备份工程，启用 **Keep User Code when re-generating**，并核对生成后的 RMII、lwIP、`.cproject` 和中断配置。`python tools/check_cubemx_config.py` 可检查关键 GPIO、外设初始化和两套构建的源码/include 路径；RMII/LwIP 仍需人工检查。
 
 ### 命令行编译（Windows）
 
@@ -177,7 +193,8 @@ python tools/ota_server.py --host 192.168.10.1 --port 9000 --cmd-id 100001 --fil
 串口（USART1 115200）：`[OTA] ready, reboot to apply` → `[BOOT] verify stage and backup` → `[BOOT] trial boot` → `[OTA] boot confirmed`。RK 的 `send done` 只表示传输结束。
 
 - Bootloader 回读校验旧应用备份后，依次写入并验证两份 TESTING，再擦除应用。搬运或试运行期间复位，下次启动校验并恢复旧版。恢复中断可再次恢复。备份校验失败时停止恢复，保留片内内容。
-- 运行满 20 秒后，在 MQTT 在线、有 3 秒内的采样快照且诊断帧成功排入发送队列时确认。90 秒未确认时看门狗任务触发复位；网关长时间离线也可能触发回滚。试运行期间拒绝新 OTA。网页以设备 ACK 进度显示下载，以 `testing / confirmed / rolled_back` 显示启动结果。
+- 启动确认要求试运行至少 20 秒、关键任务健康、3 秒内的快照至少有一个板载通道有效、当前 MQTT 会话收到实时上报的 QoS1 PUBACK，且诊断帧成功排入发送队列。补传的 PUBACK 不计入。
+- 联网试运行期间，首个实时 PUBACK 前，空闲时的上报间隔临时限制为最多 5 秒，原保存周期不变。90 秒未确认时看门狗任务触发复位；网关长时间离线或所有板载传感器持续无效都可能触发回滚。试运行期间拒绝新 OTA。网页以设备 ACK 进度显示下载，以 `testing / confirmed / rolled_back` 显示启动结果。
 
 ```text
 [OTA] retry seq=N         当前 TCP 会话中断，服务端会从首个未确认块重发
@@ -197,11 +214,13 @@ python tools/ota_server.py --host 192.168.10.1 --port 9000 --cmd-id 100001 --fil
 
 ## 主机回归
 
-在工程根目录运行，要求 Python 3 和 GCC。网络测试自动使用示例配置，无需私有头文件。
+在工程根目录运行，要求 Python 3 和主机 GCC。`test_eth_cache.py` 使用示例配置，覆盖网络、设备和日志；其中 `test_log.c` 模拟 FreeRTOS 队列和 UART，验证启动输出、等级过滤、FIFO、队列满、发送失败计数及长行截断。运行整体验证脚本还需配置应用头文件及 ARM 工具链。
 
 ```powershell
+python tools/check_cubemx_config.py
 python tools/test_eth_cache.py
 python tools/test_ota_chunk1.py
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/verify_build.ps1 -GccPath $env:GCC_PATH
 ```
 
-前者覆盖 MQTT、命令、配置、缓存、诊断和 SNTP；后者覆盖分块发送、CRC 重试、异常 ACK 和中途断线。`tests/ota/test_boot.c` 可在 Linux 上按文件首行编译运行，使用内存模拟两种 Flash，覆盖状态写入中断、镜像损坏及搬运和恢复时复位。实板需另测复位、断电及串口确认。
+`check_cubemx_config.py` 检查 `.ioc` 引脚与 `main.h` 宏、初始化顺序、RTC/LSE、手工中断入口，以及 GCC/Debug/Release 的 C include 路径；RMII/LwIP 由手工维护，检查器会提示重新生成后复核。`verify_build.ps1` 汇总 GCC、Bootloader 和主机回归。`test_ota_transport.c` 在主机端模拟 TCP/W25Q，测试实际 OTA 接收及状态代码，覆盖拆包、重传、重复块、CRC 拒绝、READY 写入失败、确认门槛和确认超时；`test_ota_chunk1.py` 覆盖 RK 发送端的 CRC 重试和断线续传。`tests/ota/test_boot.c` 使用内存模拟两种 Flash，覆盖状态写入中断、镜像损坏及搬运和恢复时复位。主机测试不替代实板断电和长稳验证。

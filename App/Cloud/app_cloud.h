@@ -17,7 +17,7 @@ typedef enum
     APP_CLOUD_OTA
 } app_cloud_state_t;
 
-/* Runtime interval is persisted in AT24C02 and changed by GUI or MQTT command. */
+/* 界面和远程命令共用上报周期，配置由网络任务写入 AT24C02。 */
 app_cloud_state_t app_cloud_get_state(void);
 const char *app_cloud_ip(void);
 const char *app_cloud_host(void);

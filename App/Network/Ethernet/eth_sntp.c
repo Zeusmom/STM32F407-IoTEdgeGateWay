@@ -1,7 +1,7 @@
 #include "eth_sntp.h"
 #include "app_config.h"
 #include "app_time.h"
-#include "bsp_uart.h"
+#include "bsp_log.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <string.h>
@@ -36,7 +36,7 @@ static void receive_time(void *arg, struct udp_pcb *pcb, struct pbuf *packet,
     uint8_t bytes[SNTP_PACKET_SIZE];
     (void)arg;
     if (packet == NULL) return;
-    /* Accept only a synchronized NTPv3/v4 server for the current query. */
+    /* 只接受已同步的第 3 或第 4 版时间服务器对本次查询的应答。 */
     if (pcb == s_pcb && !s_got_reply && port == NTP_PORT &&
         address != NULL && ip_addr_cmp(address, &s_server) &&
         packet->tot_len >= SNTP_PACKET_SIZE &&
@@ -102,7 +102,7 @@ static int start_query(uint32_t now)
 
     s_got_reply = 0u;
     err_t result = udp_sendto(s_pcb, packet, &s_server, NTP_PORT);
-    /* udp_sendto() borrows the caller's pbuf for both success and failure. */
+    /* 无论发送是否成功，缓冲区都由调用方释放。 */
     pbuf_free(packet);
     ++s_stats.pbuf_frees;
     if (result != ERR_OK)
@@ -144,13 +144,13 @@ int eth_sntp_step(uint8_t link_up)
             app_time_t local;
             if (app_time_get(&local))
             {
-                log_printf("[NTP] synced %04u-%02u-%02u %02u:%02u:%02u\r\n",
+                LOG_INFO("[NTP] synced %04u-%02u-%02u %02u:%02u:%02u\r\n",
                            (unsigned)local.year, (unsigned)local.month, (unsigned)local.day,
                            (unsigned)local.hour, (unsigned)local.min, (unsigned)local.sec);
             }
             return 1;
         }
-        log_printf("[NTP] rtc set failed\r\n");
+        LOG_WARN("[NTP] rtc set failed\r\n");
         return -1;
     }
 
@@ -170,7 +170,7 @@ int eth_sntp_step(uint8_t link_up)
     s_server_index = 0u;
     s_finished_at = now;
     s_wait_period = 1u;
-    log_printf("[NTP] sync failed (no reply)\r\n");
+    LOG_WARN("[NTP] sync failed (no reply)\r\n");
     return -1;
 }
 

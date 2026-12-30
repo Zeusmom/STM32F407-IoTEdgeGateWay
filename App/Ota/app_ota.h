@@ -33,8 +33,9 @@ void app_ota_boot_init(void);
 uint32_t app_ota_boot_state(void);
 uint32_t app_ota_boot_crc(void);
 uint32_t app_ota_boot_seq(void);
+int app_ota_trial_active(void);
 int app_ota_trial_expired(void);
-/* 新固件稳定运行后确认启动；旧固件/已完成升级时无操作。 */
+/* 网络任务确认当前会话的实时 PUBACK、新鲜采样和诊断提交后调用。 */
 void app_ota_confirm_boot(void);
 
 #endif /* APP_OTA_H */

@@ -6,7 +6,8 @@
 #include "app_config.h"
 
 #define ERR_OK 0
-#define log_printf(...) ((void)0)
+#include "bsp_log.h"
+void log_write(log_level_t level, const char *fmt, ...) { (void)level; (void)fmt; }
 #define pdMS_TO_TICKS(n) (n)
 #define xTaskGetTickCount() tick
 #define ip_addr_cmp(a, b) (*(a) == *(b))

@@ -6,7 +6,7 @@
   */
 #include "bsp_sensor_i2c.h"
 #include "bsp_i2c_scan.h"
-#include "bsp_uart.h"
+#include "bsp_log.h"
 #include "main.h"
 #include "stm32f4xx_hal.h"
 #include "FreeRTOS.h"
@@ -30,7 +30,7 @@ uint32_t bsp_i2c_scan(void)
         {
             map |= (1UL << addr);
             found++;
-            log_printf("[I2C] ack 0x%02X\r\n", (unsigned)addr);
+            LOG_DEBUG("[I2C] ack 0x%02X\r\n", (unsigned)addr);
         }
 
         /* 每 8 个地址让出一次 CPU：总线无人应答时单个探测要等满超时，
@@ -43,11 +43,11 @@ uint32_t bsp_i2c_scan(void)
 
     if (found == 0u)
     {
-        log_printf("[I2C] no device on bus (check GND / 3.3V / SCL SDA / pull-up)\r\n");
+        LOG_WARN("[I2C] no device on bus (check GND / 3.3V / SCL SDA / pull-up)\r\n");
     }
     else
     {
-        log_printf("[I2C] scan done: %u device(s)\r\n", (unsigned)found);
+        LOG_INFO("[I2C] scan done: %u device(s)\r\n", (unsigned)found);
     }
     return map;
 }

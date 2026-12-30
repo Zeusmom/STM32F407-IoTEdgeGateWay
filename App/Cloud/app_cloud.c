@@ -1,8 +1,4 @@
-/**
- * Compatibility-facing cloud API. Network ownership and protocol work live in
- * App/Network; configuration lives in App/Config; command handling lives in
- * command.c.
- */
+/* 界面通过此接口读取连接状态和调整上报周期。 */
 #include "app_cloud.h"
 #include "app_config.h"
 #include "app_ota.h"

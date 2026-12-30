@@ -1,11 +1,8 @@
-/**
- * Ethernet MQTT session. All lwIP raw-API calls are owned by vNetworkTask.
- * Telemetry, diagnostics and commands use narrow callbacks into this module.
- */
+/* 以太网 MQTT 会话由网络任务独占，收发结果通过回调通知业务模块。 */
 #include "app_config.h"
 #include "eth_mqtt.h"
 #include "command.h"
-#include "bsp_uart.h"
+#include "bsp_log.h"
 #include "lwip/inet.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -43,7 +40,7 @@ static void enter_backoff(const char *reason)
     s_last_attempt = xTaskGetTickCount();
     s_retry_ms = s_retry_ms == 0u ? 1000u :
                  (s_retry_ms >= 16000u ? 30000u : s_retry_ms * 2u);
-    log_printf("[MQTT] %s, retry in %lu ms\r\n",
+    LOG_WARN("[MQTT] %s, retry in %lu ms\r\n",
                reason, (unsigned long)s_retry_ms);
 }
 
@@ -82,13 +79,13 @@ static void attempt_connect(void)
     {
         mqtt_client_free(s_client);
         s_client = NULL;
-        log_printf("[MQTT] connect err=%d\r\n", (int)error);
+        LOG_WARN("[MQTT] connect err=%d\r\n", (int)error);
         enter_backoff("connect");
         return;
     }
     s_setup_tick = xTaskGetTickCount();
     s_state = ETH_MQTT_CONNECTING;
-    log_printf("[MQTT] connecting %s:%u (id=%s)...\r\n",
+    LOG_DEBUG("[MQTT] connecting %s:%u (id=%s)...\r\n",
                EDGE_MQTT_HOST, (unsigned)EDGE_MQTT_PORT, MQTT_CLIENT_ID);
 }
 
@@ -101,7 +98,7 @@ static void connection_result(mqtt_client_t *client, void *arg,
     {
         if (s_state != ETH_MQTT_DISCONNECTED)
         {
-            log_printf("[MQTT] status=%d\r\n", (int)status);
+            LOG_WARN("[MQTT] status=%d\r\n", (int)status);
             enter_backoff("transport");
         }
         return;
@@ -116,7 +113,7 @@ static void connection_result(mqtt_client_t *client, void *arg,
     if (error != ERR_OK)
     {
         s_subscribe_failed = 1u;
-        log_printf("[MQTT] subscribe send failed err=%d\r\n", (int)error);
+        LOG_WARN("[MQTT] subscribe send failed err=%d\r\n", (int)error);
     }
 }
 
@@ -126,13 +123,13 @@ static void subscribe_result(void *arg, err_t error)
     if (error != ERR_OK)
     {
         s_subscribe_failed = 1u;
-        log_printf("[MQTT] subscribe rejected err=%d\r\n", (int)error);
+        LOG_WARN("[MQTT] subscribe rejected err=%d\r\n", (int)error);
         return;
     }
 
     s_retry_ms = 0u;
     s_state = ETH_MQTT_ONLINE;
-    log_printf("[MQTT] subscribed \"%s\"\r\n", EDGE_MQTT_CMD_TOPIC);
+    LOG_INFO("[MQTT] subscribed \"%s\"\r\n", EDGE_MQTT_CMD_TOPIC);
 }
 
 static void incoming_start(void *arg, const char *topic, u32_t total_length)
@@ -167,11 +164,11 @@ static void incoming_data(void *arg, const u8_t *data, u16_t length, u8_t flags)
         if (!s_drop_payload && s_rx_length == s_rx_expected)
         {
             if (command_enqueue(s_rx, s_rx_length) != 0)
-                log_printf("[CMD] enqueue failed\r\n");
+                LOG_WARN("[CMD] enqueue failed\r\n");
         }
         else
         {
-            log_printf("[MQTT] command rejected: topic or payload size\r\n");
+            LOG_WARN("[MQTT] command rejected: topic or payload size\r\n");
         }
         s_rx_length = 0u;
         s_drop_payload = 1u;
