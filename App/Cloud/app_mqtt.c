@@ -3,8 +3,8 @@
   * @file    app_mqtt.c
   * @brief   以太网（LwIP raw API / NO_SYS=1）MQTT 客户端
   *
-  *  状态机：DISCONNECTED --(5s 节流重连)--> CONNECTING --(conn_cb)--> CONNECTED
-  *  CONNECTED：订阅基础主题；按 app_cloud 的周期（1~300s）上报；
+  *  状态机：DISCONNECTED → CONNECTING → SUBSCRIBING → CONNECTED
+  *  CONNECTED：按 app_cloud 的周期（1~300s）上报；
   *             下行 PUBLISH 拼包后交给 app_cloud_handle_payload 统一解析
   *
   *  调用约束：只能在云任务（跑 MX_LWIP_Process 的那个）里调用；
@@ -20,8 +20,10 @@
 #include "app_tasks.h"
 #include <stdio.h>
 #include "app_cloud.h"
+#include "app_sntp.h"
 #include "lwip/apps/mqtt.h"
 #include "lwip/inet.h"
+#include "lwip/stats.h"
 #include "app_msg.h"
 #include "app_pack.h"
 #include "app_offline.h"
@@ -39,7 +41,8 @@
 #define MQTT_TOPIC          EDGE_MQTT_TOPIC      /* 上行：只发布，不订阅，避免回环 */
 #define MQTT_TOPIC_CMD      EDGE_MQTT_CMD_TOPIC  /* 下行：只订阅命令 */
 #define MQTT_TOPIC_ACK      EDGE_MQTT_ACK_TOPIC
-#define MQTT_RECONNECT_MS   5000u
+#define MQTT_SETUP_TIMEOUT_MS 15000u
+#define MQTT_PUBACK_TIMEOUT_MS 25000u
 #define MQTT_RX_MAX         160u                 /* 下行命令缓冲（interval/led/beep） */
 
 /* ============================ 状态机 ============================ */
@@ -47,19 +50,31 @@ typedef enum
 {
     MQTT_ST_DISCONNECTED = 0,
     MQTT_ST_CONNECTING,
+    MQTT_ST_SUBSCRIBING,
     MQTT_ST_CONNECTED,
 } mqtt_state_t;
 
 static mqtt_client_t      *s_client = NULL;
 static volatile mqtt_state_t s_state = MQTT_ST_DISCONNECTED;
 static uint32_t            s_last_attempt_tick = 0;
+static uint32_t            s_retry_ms, s_setup_tick;
+static const char         *s_disconnect = "none";
+static uint8_t             s_drop_rx;
 static uint32_t            s_last_pub_tick = 0;
+static uint32_t            s_live_tick = 0;
 static uint32_t            s_last_seq = 0;
 static char                s_json[APP_PACK_JSON_SIZE];
 static char                s_rx[MQTT_RX_MAX];
 static uint16_t            s_rx_len = 0;
+static volatile uint8_t    s_subscribe_failed = 0;
 static uint32_t connections, diag_tick, uptime_s, sync_s;
 static int sync_ok = -1, synced;
+
+extern volatile uint32_t g_eth_rx_cnt;
+extern volatile uint32_t g_eth_tx_ok;
+extern volatile uint32_t g_eth_tx_err;
+extern volatile uint32_t g_eth_last_st;
+extern volatile uint32_t g_eth_errcode;
 
 static void mqtt_conn_cb(mqtt_client_t *client, void *arg, mqtt_connection_status_t status);
 static void mqtt_inpub_cb(void *arg, const char *topic, u32_t tot_len);
@@ -68,6 +83,16 @@ static void mqtt_sub_req_cb(void *arg, err_t err);
 static void mqtt_ack_command(const char *payload, int len);
 
 /* ---------------------------- 发起连接 ------------------------------------ */
+static void backoff(const char *reason)
+{
+    s_disconnect = reason;
+    s_state = MQTT_ST_DISCONNECTED;
+    s_subscribe_failed = 0;
+    s_last_attempt_tick = xTaskGetTickCount();
+    s_retry_ms = !s_retry_ms ? 1000u : (s_retry_ms >= 16000u ? 30000u : 2u*s_retry_ms);
+    log_printf("[MQTT] %s, retry in %lu ms\r\n", reason, (unsigned long)s_retry_ms);
+}
+
 static void mqtt_attempt_connect(void)
 {
     struct mqtt_connect_client_info_t ci;
@@ -86,7 +111,7 @@ static void mqtt_attempt_connect(void)
 
     if (ip4addr_aton(MQTT_BROKER_IP, &broker) == 0)
     {
-        log_printf("[MQTT] bad broker ip\r\n");
+        backoff("bad_ip");
         return;
     }
 
@@ -99,14 +124,13 @@ static void mqtt_attempt_connect(void)
     s_client = mqtt_client_new();
     if (s_client == NULL)
     {
-        log_printf("[MQTT] client alloc FAILED, retry in %us\r\n", MQTT_RECONNECT_MS / 1000u);
-        s_last_attempt_tick = (uint32_t)xTaskGetTickCount();
+        backoff("alloc");
         return;
     }
 
     err_t err = mqtt_client_connect(s_client, &broker, MQTT_BROKER_PORT,
                                     mqtt_conn_cb, NULL, &ci);
-    s_last_attempt_tick = (uint32_t)xTaskGetTickCount();
+    s_setup_tick = xTaskGetTickCount();
 
     if (err == ERR_OK)
     {
@@ -120,8 +144,8 @@ static void mqtt_attempt_connect(void)
          * 立即释放本次实例，避免每轮重试保留 TCP/请求资源。 */
         mqtt_client_free(s_client);
         s_client = NULL;
-        log_printf("[MQTT] connect failed err=%d, retry in %us\r\n",
-                   (int)err, MQTT_RECONNECT_MS / 1000u);
+        log_printf("[MQTT] connect err=%d\r\n", (int)err);
+        backoff("connect");
     }
 }
 
@@ -131,7 +155,7 @@ static void mqtt_conn_cb(mqtt_client_t *client, void *arg, mqtt_connection_statu
     (void)arg;
     if (status == MQTT_CONNECT_ACCEPTED)
     {
-        s_state = MQTT_ST_CONNECTED;
+        s_state = MQTT_ST_SUBSCRIBING;
         ++connections;
         diag_tick = xTaskGetTickCount() - pdMS_TO_TICKS(10000);
         s_rx_len = 0;
@@ -139,9 +163,10 @@ static void mqtt_conn_cb(mqtt_client_t *client, void *arg, mqtt_connection_statu
 
         /* 注册下行数据处理，再订阅命令主题（QoS0，避免保留重传状态） */
         mqtt_set_inpub_callback(client, mqtt_inpub_cb, mqtt_data_cb, NULL);
-        err_t err = mqtt_subscribe(client, MQTT_TOPIC_CMD, 0, mqtt_sub_req_cb, NULL);
+        err_t err = mqtt_subscribe(client, MQTT_TOPIC_CMD, 0, mqtt_sub_req_cb, client);
         if (err != ERR_OK)
         {
+            s_subscribe_failed = 1;
             log_printf("[MQTT] subscribe send failed err=%d\r\n", (int)err);
         }
     }
@@ -149,9 +174,8 @@ static void mqtt_conn_cb(mqtt_client_t *client, void *arg, mqtt_connection_statu
     {
         if (s_state != MQTT_ST_DISCONNECTED)
         {
-            s_state = MQTT_ST_DISCONNECTED;
-            log_printf("[MQTT] disconnected (status=%d), retry in %us\r\n",
-                       (int)status, MQTT_RECONNECT_MS / 1000u);
+            log_printf("[MQTT] status=%d\r\n", (int)status);
+            backoff("transport");
         }
     }
 }
@@ -159,13 +183,17 @@ static void mqtt_conn_cb(mqtt_client_t *client, void *arg, mqtt_connection_statu
 /* ---------------------------- 订阅结果回调 -------------------------------- */
 static void mqtt_sub_req_cb(void *arg, err_t err)
 {
-    (void)arg;
+    if (arg != s_client || s_state != MQTT_ST_SUBSCRIBING) return;
     if (err == ERR_OK)
     {
+        s_retry_ms = 0;
+        s_state = MQTT_ST_CONNECTED;
+        s_subscribe_failed = 0;
         log_printf("[MQTT] subscribed \"%s\"\r\n", MQTT_TOPIC_CMD);
     }
     else
     {
+        s_subscribe_failed = 1;
         log_printf("[MQTT] subscribe nacked err=%d\r\n", (int)err);
     }
 }
@@ -184,7 +212,7 @@ static void mqtt_ack_command(const char *payload, int len)
         !cJSON_IsString(cmd) || cmd->valuestring == NULL)
     {
         cJSON_Delete(root);
-        return; /* 老命令仍执行，但没有 cmd_id 就没有 ACK */
+        return; /* RK commands require a correlation ID. */
     }
 
     const char *name = cmd->valuestring;
@@ -212,8 +240,13 @@ static void mqtt_ack_command(const char *payload, int len)
         if (strcmp(name, "led") == 0) cJSON_AddNumberToObject(state, "led", LED0_IS_ON() ? 1 : 0);
         if (strcmp(name, "beep") == 0) cJSON_AddNumberToObject(state, "beep", BEEP_IS_ON() ? 1 : 0);
         cJSON_AddNumberToObject(state, "interval", app_cloud_get_pub_interval_s());
-        cJSON_AddItemToObject(ack, "state", state);
-        printed = cJSON_PrintUnformatted(ack);
+        if (cJSON_AddItemToObject(ack, "state", state))
+            printed = cJSON_PrintUnformatted(ack);
+        else
+        {
+            cJSON_Delete(state);
+            printed = NULL;
+        }
         if (printed != NULL)
         {
             int n = (int)strlen(printed);
@@ -223,7 +256,6 @@ static void mqtt_ack_command(const char *payload, int len)
                 log_printf("[ACK] publish failed cmd_id=%ld\r\n", (long)id->valueint);
             cJSON_free(printed);
         }
-        else cJSON_Delete(state);
         cJSON_Delete(ack);
     }
     else
@@ -238,7 +270,7 @@ static void mqtt_ack_command(const char *payload, int len)
 static void mqtt_inpub_cb(void *arg, const char *topic, u32_t tot_len)
 {
     (void)arg;
-    (void)tot_len;
+    s_drop_rx = tot_len >= sizeof(s_rx) || strcmp(topic, MQTT_TOPIC_CMD) != 0;
     s_rx_len = 0;
     log_printf("[MQTT] rx \"%s\"\r\n", topic);
 }
@@ -247,9 +279,10 @@ static void mqtt_data_cb(void *arg, const u8_t *data, u16_t len, u8_t flags)
 {
     (void)arg;
 
-    if (len > (u16_t)(MQTT_RX_MAX - 1u - s_rx_len))
+    if (s_drop_rx || len > (u16_t)(MQTT_RX_MAX - 1u - s_rx_len))
     {
-        len = (u16_t)(MQTT_RX_MAX - 1u - s_rx_len);
+        s_drop_rx = 1;
+        return;
     }
     if (len > 0u)
     {
@@ -278,9 +311,9 @@ static void publish_done(void *arg, err_t err)
     *(tx_state_t *)arg = (err == ERR_OK) ? TX_ACK : TX_FAILED;
 }
 
-static void cache_live(void)
+static void cache_frame(const char *data, int len)
 {
-    int rc = offline_cache_push(s_json, s_live_len);
+    int rc = offline_cache_push(data, len);
     if (rc != 0 || offline_cache_count() == 1u)
         log_printf("[CACHE] save rc=%d pending=%lu\r\n", rc, (unsigned long)offline_cache_count());
 }
@@ -318,7 +351,7 @@ void app_mqtt_note_sync(int success)
 static void diag_step(uint32_t now)
 {
     static uint32_t anchor;
-    static char buf[640];
+    static char buf[992];
     uint32_t elapsed = (now - anchor) / configTICK_RATE_HZ;
     anchor += elapsed * configTICK_RATE_HZ;
     uptime_s += elapsed;
@@ -332,18 +365,53 @@ static void diag_step(uint32_t now)
     int n = app_tasks_diag_json(buf+1, sizeof(buf)-1);
     if (n <= 0) return;
     ++n;
+#if LWIP_STATS && MEM_STATS
+    uint32_t heap_free = lwip_stats.mem.avail - lwip_stats.mem.used;
+    uint32_t heap_used = (uint32_t)lwip_stats.mem.used;
+    uint32_t heap_peak = (uint32_t)lwip_stats.mem.max;
+    uint32_t heap_errors = (uint32_t)lwip_stats.mem.err;
+#else
+    uint32_t heap_free = 0u, heap_used = 0u, heap_peak = 0u, heap_errors = 0u;
+#endif
+#if LWIP_STATS && MEMP_STATS
+    uint32_t tcp_pcb_used = (uint32_t)lwip_stats.memp[MEMP_TCP_PCB]->used;
+    uint32_t tcp_pcb_peak = (uint32_t)lwip_stats.memp[MEMP_TCP_PCB]->max;
+    uint32_t tcp_seg_used = (uint32_t)lwip_stats.memp[MEMP_TCP_SEG]->used;
+    uint32_t tcp_seg_peak = (uint32_t)lwip_stats.memp[MEMP_TCP_SEG]->max;
+#else
+    uint32_t tcp_pcb_used = 0u, tcp_pcb_peak = 0u;
+    uint32_t tcp_seg_used = 0u, tcp_seg_peak = 0u;
+#endif
+    app_sntp_stats_t ntp;
+    app_sntp_get_stats(&ntp);
     int len = snprintf(buf+n, sizeof(buf)-n,
         ",\"fw\":\"%s\",\"uptime_s\":%lu,\"interval\":%u,\"cache\":%lu,"
         "\"capacity\":%lu,\"dropped\":%lu,\"reconnects\":%lu,"
         "\"sync_ok\":%d,\"sync_age_s\":%ld,\"aht20\":%d,\"bmp280\":%d,\"bh1750\":%d,"
-        "\"ota_state\":%lu,\"ota_crc\":\"0x%08lX\",\"ota_seq\":%lu}",
+        "\"ota_state\":%lu,\"ota_crc\":\"0x%08lX\",\"ota_seq\":%lu,"
+        "\"lwip_heap\":{\"free\":%lu,\"used\":%lu,\"peak\":%lu,\"errors\":%lu},"
+        "\"lwip_tcp\":{\"pcb\":%lu,\"pcb_peak\":%lu,\"seg\":%lu,\"seg_peak\":%lu},"
+        "\"eth\":{\"rx\":%lu,\"tx\":%lu,\"tx_err\":%lu,\"last_st\":%lu,\"err\":%lu},"
+        "\"last_disconnect\":\"%s\",\"sntp\":{\"req\":%lu,\"sent\":%lu,\"reply\":%lu,\"timeout\":%lu,"
+        "\"send_err\":%lu,\"alloc_err\":%lu,\"pbuf_free\":%lu}}",
         APP_FW_VERSION, (unsigned long)uptime_s, (unsigned)app_cloud_get_pub_interval_s(),
         (unsigned long)offline_cache_count(), (unsigned long)offline_cache_capacity(),
         (unsigned long)offline_cache_dropped(), (unsigned long)(connections-1),
         sync_ok, synced ? (long)(uptime_s-sync_s) : -1L,
         valid ? m.valid : -1, valid ? m.press_valid : -1, valid ? m.lux_valid : -1,
         (unsigned long)app_ota_boot_state(), (unsigned long)app_ota_boot_crc(),
-        (unsigned long)app_ota_boot_seq());
+        (unsigned long)app_ota_boot_seq(),
+        (unsigned long)heap_free, (unsigned long)heap_used,
+        (unsigned long)heap_peak, (unsigned long)heap_errors,
+        (unsigned long)tcp_pcb_used, (unsigned long)tcp_pcb_peak,
+        (unsigned long)tcp_seg_used, (unsigned long)tcp_seg_peak,
+        (unsigned long)g_eth_rx_cnt, (unsigned long)g_eth_tx_ok,
+        (unsigned long)g_eth_tx_err, (unsigned long)g_eth_last_st,
+        (unsigned long)g_eth_errcode, s_disconnect,
+        (unsigned long)ntp.requests, (unsigned long)ntp.sent,
+        (unsigned long)ntp.replies, (unsigned long)ntp.timeouts,
+        (unsigned long)ntp.send_errors, (unsigned long)ntp.alloc_errors,
+        (unsigned long)ntp.pbuf_frees);
     if (len <= 0 || (size_t)len >= sizeof(buf)-n ||
         mqtt_publish(s_client, EDGE_MQTT_DIAG_TOPIC, buf, (u16_t)(n+len), 0, 0, NULL, NULL) != ERR_OK)
         log_printf("[DIAG] skipped\r\n");
@@ -357,15 +425,22 @@ void app_mqtt_step(uint8_t link_up)
     uint32_t interval = pdMS_TO_TICKS(app_cloud_get_pub_interval_s() * 1000u);
     uint8_t due = (now - s_last_pub_tick >= interval);
 
-    /* PHY 掉线或上一实时帧跨周期未确认：先清旧会话，避免迟到的 ACK
-     * 被算到下一帧，再把未确认帧落盘。 */
-    if (s_state != MQTT_ST_DISCONNECTED && (!link_up || (due && s_live == TX_WAIT)))
+    const char *reason = NULL;
+    if (!link_up) reason = "phy";
+    else if (s_subscribe_failed) reason = "subscribe";
+    else if (s_state != MQTT_ST_CONNECTED &&
+             now - s_setup_tick >= pdMS_TO_TICKS(MQTT_SETUP_TIMEOUT_MS))
+        reason = "setup_timeout";
+    else if ((s_live == TX_WAIT && now - s_live_tick >= pdMS_TO_TICKS(MQTT_PUBACK_TIMEOUT_MS)) ||
+             (s_replay == TX_WAIT && now - s_replay_tick >= pdMS_TO_TICKS(MQTT_PUBACK_TIMEOUT_MS)))
+        reason = "puback_timeout";
+    if (s_state != MQTT_ST_DISCONNECTED && reason)
     {
         mqtt_disconnect(s_client);
-        s_state = MQTT_ST_DISCONNECTED;
+        backoff(reason);
     }
     if (s_live == TX_FAILED || (s_live == TX_WAIT && s_state != MQTT_ST_CONNECTED))
-        cache_live();
+        cache_frame(s_json, s_live_len);
     if (s_live != TX_WAIT || s_state != MQTT_ST_CONNECTED) s_live = TX_IDLE;
 
     if (due)
@@ -375,21 +450,28 @@ void app_mqtt_step(uint8_t link_up)
         /* valid 只代表 AHT20，封包函数已独立处理每个通道的无效值。 */
         if (app_sensor_fetch_latest(&msg, &s_last_seq, NULL))
         {
-            s_live_len = app_pack_sensor_json(&msg, s_json, sizeof(s_json));
-            if (s_live_len > 0)
+            /* Never overwrite the sole in-flight frame or reuse its callback slot. */
+            char pending[APP_PACK_JSON_SIZE];
+            char *out = s_live == TX_WAIT ? pending : s_json;
+            int len = app_pack_sensor_json(&msg, out, sizeof(s_json));
+            if (len > 0)
             {
-                if (s_state == MQTT_ST_CONNECTED &&
-                    mqtt_publish(s_client, MQTT_TOPIC, s_json, (u16_t)s_live_len,
+                if (s_state == MQTT_ST_CONNECTED && s_live == TX_IDLE &&
+                    mqtt_publish(s_client, MQTT_TOPIC, s_json, (u16_t)len,
                                  1, 0, publish_done, &s_live) == ERR_OK)
+                {
+                    s_live_len = len;
                     s_live = TX_WAIT;
-                else cache_live();
+                    s_live_tick = now;
+                }
+                else cache_frame(out, len);
             }
         }
     }
     replay_step(now);
     diag_step(now);
     if (link_up && s_state == MQTT_ST_DISCONNECTED &&
-        now - s_last_attempt_tick >= pdMS_TO_TICKS(MQTT_RECONNECT_MS))
+        (uint32_t)(xTaskGetTickCount() - s_last_attempt_tick) >= pdMS_TO_TICKS(s_retry_ms))
         mqtt_attempt_connect();
 }
 

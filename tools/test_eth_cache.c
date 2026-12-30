@@ -4,11 +4,28 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include "cJSON.h"
 #define APP_NET_ETH 1
 #define EDGE_MQTT_HOST "localhost"
 #define EDGE_MQTT_PORT 1883
 #define EDGE_MQTT_TOPIC "edge/property"
 #define EDGE_MQTT_CMD_TOPIC "edge/cmd"
+#define EDGE_MQTT_ACK_TOPIC "edge/ack"
+#define EDGE_MQTT_DIAG_TOPIC "edge/diag"
+#define APP_FW_VERSION "test"
+#define configTICK_RATE_HZ 1000
+#define LED0_IS_ON() 0
+#define BEEP_IS_ON() 0
+typedef void *TaskHandle_t;
+volatile uint32_t g_eth_rx_cnt,g_eth_tx_ok,g_eth_tx_err,g_eth_last_st,g_eth_errcode;
+#include "app_sntp.h"
+void app_sntp_get_stats(app_sntp_stats_t *s){ *s=(app_sntp_stats_t){0}; }
+int app_tasks_diag_json(char *p,size_t n){return snprintf(p,n,"\"heap_free\":1000");}
+uint32_t app_ota_boot_state(void){return 0;}
+uint32_t app_ota_boot_crc(void){return 0;}
+uint32_t app_ota_boot_seq(void){return 0;}
+int app_ota_pending(void){return 0;}
+void app_ota_confirm_boot(void){}
 #define CLOUD_KEEPALIVE_S 30
 #define pvPortMalloc malloc
 #define vPortFree free
@@ -24,7 +41,8 @@ typedef int err_t, mqtt_connection_status_t, mqtt_client_t, ip4_addr_t;
 struct mqtt_connect_client_info_t { const char *client_id; int keep_alive; };
 static uint32_t tick;
 #define xTaskGetTickCount() tick
-#define mqtt_client_new() NULL
+static int client;
+#define mqtt_client_new() (&client)
 #define mqtt_client_free(c) ((void)0)
 #define mqtt_disconnect(c) ((void)0)
 #define ip4addr_aton(...) 1
@@ -36,6 +54,13 @@ static char payload[300];
 static int mqtt_publish(mqtt_client_t *c, const char *topic, const char *data, u16_t len,
                         int qos, int retain, void (*cb)(void *, int), void *arg)
 {
+    if (!strcmp(topic,EDGE_MQTT_DIAG_TOPIC)) {
+        assert(qos==0 && len<1000);
+        cJSON *doc=cJSON_ParseWithLength(data,len);
+        assert(doc && cJSON_GetObjectItem(doc,"sntp"));
+        cJSON_Delete(doc);
+        return 0;
+    }
     assert(qos == 1 && len < sizeof(payload));
     memcpy(payload, data, len);
     payload[len] = 0;
@@ -65,6 +90,9 @@ int main(void)
     memset(flash, 255, sizeof(flash));
     offline_cache_init();
     mqtt_conn_cb(NULL,NULL,0);
+    assert(!app_mqtt_is_online());
+    mqtt_sub_req_cb(s_client,0);
+    assert(app_mqtt_is_online());
     tick=1000; app_mqtt_step(1);
     assert(strstr(payload,"\"temp\":\"null\"") && strstr(payload,"\"humi\":\"null\""));
     assert(strstr(payload,"\"lux\":\"24\"") && strstr(payload,"\"press\":\"1030.9\""));
@@ -77,6 +105,7 @@ int main(void)
     tick=4000; app_mqtt_step(0);
     assert(offline_cache_count()==3);
     mqtt_conn_cb(NULL,NULL,0);
+    mqtt_sub_req_cb(s_client,0);
     app_mqtt_step(1);
     assert(strstr(payload,"\"replay\":true,\"id\":\"2\"") && offline_cache_count()==3);
     cJSON *doc=cJSON_Parse(payload);
@@ -98,5 +127,24 @@ int main(void)
     assert(offline_cache_push("{}",2)==-2);
     assert(offline_cache_pop()==0 && offline_cache_push("{}",2)==-2);
     offline_cache_init(); assert(offline_cache_count()==OC_SLOTS-1);
+    memset(flash,255,sizeof(flash));
+    offline_cache_init();
+    reject=0;
+    tick=6000; app_mqtt_step(1);
+    assert(s_live==TX_WAIT);
+    char saved[APP_PACK_JSON_SIZE];
+    strcpy(saved,s_json);
+    tick+=1000; app_mqtt_step(1);
+    assert(app_mqtt_is_online() && !strcmp(saved,s_json) && offline_cache_count()==1);
+    tick+=24000; app_mqtt_step(1);
+    assert(!app_mqtt_is_online() && offline_cache_count()==3);
+    tick+=999; app_mqtt_step(1);
+    assert(s_state==MQTT_ST_DISCONNECTED);
+    ++tick; app_mqtt_step(1);
+    assert(s_state==MQTT_ST_CONNECTING);
+    mqtt_conn_cb(s_client,NULL,0);
+    mqtt_sub_req_cb(s_client,-1);
+    app_mqtt_step(1);
+    assert(s_state==MQTT_ST_DISCONNECTED && s_retry_ms==2000);
     puts("PASS: sensor isolation, PUBACK, restart, FIFO, full ring");
 }

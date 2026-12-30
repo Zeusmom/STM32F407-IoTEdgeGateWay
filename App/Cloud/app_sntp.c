@@ -38,6 +38,7 @@ static const char *const k_ntp_ip[3] =
 static volatile uint8_t  s_got;
 static volatile uint32_t s_epoch;
 static volatile uint16_t s_epoch_ms;      /* 秒内小数（毫秒），用于把 RTC 对齐到真实秒边界 */
+static app_sntp_stats_t s_stats;
 
 static void sntp_recv_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p,
                          const ip_addr_t *addr, u16_t port)
@@ -88,9 +89,11 @@ static int sntp_query(const char *ip_str)
         return -1;
     }
 
+    s_stats.requests++;
     pcb = udp_new();
     if (pcb == NULL)
     {
+        s_stats.alloc_errors++;
         return -1;
     }
     udp_recv(pcb, sntp_recv_cb, NULL);
@@ -98,6 +101,7 @@ static int sntp_query(const char *ip_str)
     p = pbuf_alloc(PBUF_TRANSPORT, SNTP_PKT_LEN, PBUF_RAM);
     if (p == NULL)
     {
+        s_stats.alloc_errors++;
         udp_remove(pcb);
         return -1;
     }
@@ -108,12 +112,16 @@ static int sntp_query(const char *ip_str)
 
     s_got = 0u;
     err = udp_sendto(pcb, p, &ip, NTP_PORT);
+    /* udp_sendto() borrows the caller's pbuf; ownership remains here. */
+    pbuf_free(p);
+    s_stats.pbuf_frees++;
     if (err != ERR_OK)
     {
-        pbuf_free(p);
+        s_stats.send_errors++;
         udp_remove(pcb);
         return -1;
     }
+    s_stats.sent++;
 
     t0 = (uint32_t)xTaskGetTickCount();
     while ((s_got == 0u) &&
@@ -128,8 +136,10 @@ static int sntp_query(const char *ip_str)
 
     if (s_got == 0u)
     {
+        s_stats.timeouts++;
         return -1;
     }
+    s_stats.replies++;
     return (app_time_set_beijing_frac(s_epoch, s_epoch_ms) == 0) ? 0 : -1;
 }
 
@@ -155,11 +165,27 @@ int app_sntp_sync(void)
     return -1;
 }
 
+void app_sntp_get_stats(app_sntp_stats_t *out)
+{
+    if (out != NULL)
+    {
+        *out = s_stats;
+    }
+}
+
 #else  /* !APP_NET_ETH：WiFi 版走 app_cloud 里的 AT 通道授时 */
 
 int app_sntp_sync(void)
 {
     return -1;
+}
+
+void app_sntp_get_stats(app_sntp_stats_t *out)
+{
+    if (out != NULL)
+    {
+        memset(out, 0, sizeof(*out));
+    }
 }
 
 #endif /* APP_NET_ETH */
