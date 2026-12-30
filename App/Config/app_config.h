@@ -4,7 +4,7 @@
 /* 以太网直连 RK3568，B1 拨到开以接通 RMII 参考时钟。 */
 #include "app_secrets.h"
 
-#define APP_FW_VERSION "v0.16"
+#define APP_FW_VERSION "v0.17"
 
 /* 仿真构建可通过编译参数切换，默认采集真实传感器。 */
 #ifndef SENSOR_SIMULATE

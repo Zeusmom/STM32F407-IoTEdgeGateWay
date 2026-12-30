@@ -1,8 +1,8 @@
 # STM32F407 IoT Edge Gateway
 
-**v0.16 · 以太网固件**：[烧录与构建说明](RELEASE.md) · [配套 RK3568 网关、Web 与 Qt](https://github.com/Zeusmom/RK3568-Iot-GateWay)
+**v0.17 · 以太网固件**：[烧录与构建说明](RELEASE.md) · [STM32 固件仓库](https://github.com/Zeusmom/STM32F407-IoTEdgeGateWay) · [配套 RK3568 网关、Web 与 Qt](https://github.com/Zeusmom/RK3568-Iot-GateWay)
 
-STM32F407ZGT6 通过 LAN8720A 直连 RK3568，使用 lwIP 实现 MQTT 上报、SNTP 授时与 TCP 分块升级。v0.16 完成任务与设备业务拆分，统一传感器定点温湿度，并为看门狗加入任务健康检查。
+STM32F407ZGT6 通过 LAN8720A 直连 RK3568，使用 lwIP 实现 MQTT 上报、SNTP 授时与 TCP 分块升级。v0.17 包含任务与设备业务拆分、五页 GUI 模块化、结构化日志及加强的 OTA 首启确认。该版本已完成本地构建和主机回归，实板验证待进行。
 
 ## 主要功能
 
@@ -97,6 +97,8 @@ notepad App/Config/app_secrets.h
 build.bat          REM 仅编译，生成 build\IoTEdgeGateway.elf / .hex / .bin
 flash.bat          REM 若产物缺失则先编译，再通过 ST-LINK 烧录应用
 ```
+
+构建前把 `App/Config/app_config.h` 中的 `APP_FW_VERSION` 更新为目标版本。`build.bat` 会清理并重建 `build/`，其中 `build/IoTEdgeGateway.bin` 可用于 OTA。该目录不纳入 Git。
 
 工具链查找顺序：环境变量 `GCC_PATH` → `PATH` 中的 `arm-none-eabi-gcc` → 常见 STM32CubeIDE 安装目录。Bootloader 仍使用独立脚本构建：
 
