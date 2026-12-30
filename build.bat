@@ -44,7 +44,10 @@ echo [INFO] GCC : %GCC%
 REM ---- compile flags ----
 set "CPU=-mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard"
 set "DEFS=-DUSE_HAL_DRIVER -DSTM32F407xx -DLV_CONF_INCLUDE_SIMPLE"
-set "INC=-I%PROJ%\Core\Inc -I%PROJ%\BSP -I%PROJ%\BSP\System -I%PROJ%\BSP\Sensors -I%PROJ%\BSP\Connectivity -I%PROJ%\BSP\Display -I%PROJ%\BSP\Storage -I%PROJ%\App -I%PROJ%\App\Core -I%PROJ%\App\Config -I%PROJ%\App\Cloud -I%PROJ%\App\Storage -I%PROJ%\App\Ota -I%PROJ%\App\Gui -I%PROJ%\Drivers\STM32F4xx_HAL_Driver\Inc -I%PROJ%\Drivers\STM32F4xx_HAL_Driver\Inc\Legacy -I%PROJ%\Drivers\CMSIS\Device\ST\STM32F4xx\Include -I%PROJ%\Drivers\CMSIS\Include -I%PROJ%\FreeRTOS\Inc -I%PROJ%\ThirdParty\LVGL -I%PROJ%\ThirdParty\cJSON -I%PROJ%\LWIP\App -I%PROJ%\LWIP\Target -I%PROJ%\Middlewares\Third_Party\LwIP\src\include -I%PROJ%\Middlewares\Third_Party\LwIP\system -I%PROJ%\Drivers\BSP\Components\lan8742"
+set "INC=-I%PROJ%\Core\Inc -I%PROJ%\BSP -I%PROJ%\BSP\System -I%PROJ%\BSP\Sensors -I%PROJ%\BSP\Display -I%PROJ%\BSP\Storage"
+set "INC=%INC% -I%PROJ%\App -I%PROJ%\App\Core -I%PROJ%\App\Config -I%PROJ%\App\Cloud -I%PROJ%\App\Network -I%PROJ%\App\Network\Ethernet -I%PROJ%\App\Storage -I%PROJ%\App\Ota -I%PROJ%\App\Gui"
+set "INC=%INC% -I%PROJ%\App\Device -I%PROJ%\App\Diagnostics -I%PROJ%\App\Health -I%PROJ%\App\Input -I%PROJ%\App\Sensor -I%PROJ%\App\Time"
+set "INC=%INC% -I%PROJ%\Drivers\STM32F4xx_HAL_Driver\Inc -I%PROJ%\Drivers\STM32F4xx_HAL_Driver\Inc\Legacy -I%PROJ%\Drivers\CMSIS\Device\ST\STM32F4xx\Include -I%PROJ%\Drivers\CMSIS\Include -I%PROJ%\FreeRTOS\Inc -I%PROJ%\ThirdParty\LVGL -I%PROJ%\ThirdParty\cJSON -I%PROJ%\LWIP\App -I%PROJ%\LWIP\Target -I%PROJ%\Middlewares\Third_Party\LwIP\src\include -I%PROJ%\Middlewares\Third_Party\LwIP\system -I%PROJ%\Drivers\BSP\Components\lan8742"
 set "CFLAGS=%CPU% %DEFS% %INC% -Og -Wall -fdata-sections -ffunction-sections -g3 -fmacro-prefix-map=%PROJ%=."
 
 REM ---- collect and compile sources ----

@@ -1,10 +1,10 @@
 /**
   ******************************************************************************
   * @file    app_time.h
-  * @brief   系统时间：ESP8266 NTP 授时 + STM32 RTC 走时（Step29 方案 C）
+  * @brief   系统时间：以太网 SNTP 授时 + STM32 RTC 走时
   *
-  *  授时：WiFi 连上后由 app_cloud 临时 UDP 取 NTP 时间，调
-  *  app_time_set_beijing() 写入 RTC（东八区）。
+  *  授时：网络任务通过 eth_sntp 取 UTC 时间，调用
+  *  app_time_set_beijing_frac() 写入 RTC（东八区）。
   *  走时：硬件 RTC（LSE 32.768kHz）。MCU 复位（OTA/看门狗）不停走，
   *  只有整机掉电才丢时间；授时标志存备份寄存器 DR1，同样掉电才丢。
   *  未授时时 app_time_get() 返回无效，界面显示 "--:--:--"。

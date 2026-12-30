@@ -24,7 +24,7 @@ if errorlevel 1 (
 
 echo.
 echo   PC    : http://127.0.0.1:8000
-echo   Phone : http://192.168.1.10:8000   (same WiFi, allow port 8000 in firewall)
+echo   Phone : use this PC's LAN IP and port 8000 on a trusted network
 echo.
 echo Close this window to stop the web service. Broker window must be closed separately.
 echo.

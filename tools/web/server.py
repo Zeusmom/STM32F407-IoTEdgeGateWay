@@ -7,11 +7,11 @@
 
 访问：
   本机  http://127.0.0.1:8000
-  手机  http://<本机局域网IP>:8000   （同一 WiFi，防火墙放行 8000）
+  手机  http://<本机局域网IP>:8000   （仅在可信局域网内使用）
 
 环境变量（均可省略）：
-  MQTT_HOST / MQTT_PORT / MQTT_TOPIC / MQTT_CLIENT_ID / MQTT_USER / MQTT_PASS / HTTP_PORT
-  巴法云：MQTT_HOST=mqtt.bemfa.com MQTT_PORT=9501 MQTT_TOPIC=DEMOTEST MQTT_CLIENT_ID=<私钥>
+  MQTT_HOST / MQTT_PORT / MQTT_TOPIC / MQTT_CMD_TOPIC / MQTT_DIAG_TOPIC
+  MQTT_CLIENT_ID / MQTT_USER / MQTT_PASS / HTTP_PORT
 """
 
 import asyncio
@@ -20,6 +20,7 @@ import os
 import time
 from collections import deque
 from contextlib import asynccontextmanager
+from itertools import count
 
 import paho.mqtt.client as mqtt
 import uvicorn
@@ -33,14 +34,16 @@ STATIC_DIR = os.path.join(BASE_DIR, "static")
 
 MQTT_HOST = os.getenv("MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
-MQTT_TOPIC = os.getenv("MQTT_TOPIC", "edge/property")
+TOPIC_UP = os.getenv("MQTT_TOPIC", "edge/property")
+TOPIC_DOWN = os.getenv("MQTT_CMD_TOPIC", "edge/cmd")
+TOPIC_DIAG = os.getenv("MQTT_DIAG_TOPIC", "edge/diag")
 MQTT_CLIENT_ID = os.getenv("MQTT_CLIENT_ID", "edge-dashboard")
 MQTT_USER = os.getenv("MQTT_USER", "")
 MQTT_PASS = os.getenv("MQTT_PASS", "")
 HTTP_PORT = int(os.getenv("HTTP_PORT", "8000"))
 
-TOPIC_UP = MQTT_TOPIC + "/up"    # 设备上行（只更新数据）
-TOPIC_DOWN = MQTT_TOPIC          # 设备订阅的基础主题（下发命令）
+# 本地调试用高位 ID，避开 RK 网关从 1 起分配的命令序号。
+command_ids = count(time.time_ns() // 1_000_000)
 
 MAX_POINTS = 1800                # 10s 一条 ≈ 5 小时历史
 OFFLINE_SEC = 30                 # 超过该时长无数据判定离线
@@ -71,11 +74,11 @@ def _parse(payload):
     except json.JSONDecodeError:
         return None
 
-    # 下行命令也发布在基础主题上，会被自己订阅回来；没有 params 的报文不是采样数据
-    if "params" not in msg:
+    if not isinstance(msg, dict) or not isinstance(msg.get("params"), dict):
         return None
-
-    params = msg.get("params") or {}
+    if msg.get("replay"):
+        return None  # 历史补传由 RK 入库，不能刷新本地实时值。
+    params = msg["params"]
     try:
         seq = int(msg.get("id", 0))
     except (TypeError, ValueError):
@@ -88,7 +91,6 @@ def _parse(payload):
         "humi": _num(params.get("humi")),
         "lux": _num(params.get("lux")),
         "press": _num(params.get("press")),
-        "uv": _num(params.get("uv")),
     }
 
 
@@ -99,30 +101,41 @@ def _on_connect(client, userdata, flags, reason_code, properties=None):
     except (TypeError, ValueError):
         rc = getattr(reason_code, "value", 1)
     if rc == 0:
-        # 巴法云只投递基础主题，本地 mosquitto 则用 /up；两边都订阅，谁有数据收谁
-        client.subscribe([(TOPIC_UP, 0), (TOPIC_DOWN, 0)])
-        print(f"[MQTT] connected {MQTT_HOST}:{MQTT_PORT}, subscribe {TOPIC_UP} + {TOPIC_DOWN}")
+        client.subscribe([(TOPIC_UP, 0), (TOPIC_DIAG, 0)])
+        print(f"[MQTT] connected {MQTT_HOST}:{MQTT_PORT}, subscribe {TOPIC_UP} + {TOPIC_DIAG}")
     else:
         print(f"[MQTT] connect failed rc={rc}")
 
 
 def _on_message(client, userdata, msg):
     global last_rx
-    sample = _parse(msg.payload)
-    if sample is None:
-        print(f"[MQTT] bad payload: {msg.payload[:80]!r}")
+    if msg.topic == TOPIC_DIAG:
+        # 诊断每 10 秒一条，长上报周期下也能判定设备在线。
+        try:
+            diag = json.loads(msg.payload)
+        except (ValueError, UnicodeError):
+            return
+        if not isinstance(diag, dict) or type(diag.get("uptime_s")) is not int:
+            return
+        event = {"type": "heartbeat"}
+    elif msg.topic == TOPIC_UP:
+        sample = _parse(msg.payload)
+        if sample is None:
+            return
+        samples.append(sample)
+        event = {"type": "sample", "data": sample}
+    else:
         return
-    samples.append(sample)
     last_rx = time.time()
     if loop is not None:
-        asyncio.run_coroutine_threadsafe(_fanout(sample), loop)
+        asyncio.run_coroutine_threadsafe(_fanout(event), loop)
 
 
-async def _fanout(sample):
+async def _fanout(event):
     dead = []
     for ws in list(clients):
         try:
-            await ws.send_json({"type": "sample", "data": sample})
+            await ws.send_json(event)
         except Exception:
             dead.append(ws)
     for ws in dead:
@@ -206,17 +219,20 @@ def api_control(c: Control):
         raise HTTPException(400, f"cmd 只支持 {list(ALLOWED_CMDS)}")
 
     if c.cmd == "interval":
-        if c.val is None:
-            raise HTTPException(400, "interval 需要 val（10~300 秒）")
-        val = max(10, min(300, c.val))
+        if c.val is None or not 1 <= c.val <= 300:
+            raise HTTPException(400, "interval 需要 val（1~300 秒）")
+        val = c.val
     else:
-        val = 1 if (c.val is None or c.val) else 0
+        val = 1 if c.cmd == "beep" and c.val is None else c.val
+        if val not in (0, 1):
+            raise HTTPException(400, "led / beep 需要 val 为 0 或 1")
 
-    payload = json.dumps({"cmd": c.cmd, "val": val}, separators=(",", ":"))
+    cmd_id = 1_000_000_000 + next(command_ids) % 1_000_000_000
+    payload = json.dumps({"cmd_id": cmd_id, "cmd": c.cmd, "val": val}, separators=(",", ":"))
     info = mqtt_client.publish(TOPIC_DOWN, payload, qos=0)
     sent = info.rc == mqtt.MQTT_ERR_SUCCESS
     print(f"[CMD] {'ok ' if sent else 'fail'} {TOPIC_DOWN} <- {payload}")
-    return {"sent": sent, "topic": TOPIC_DOWN, "payload": payload}
+    return {"sent": sent, "cmd_id": cmd_id, "topic": TOPIC_DOWN, "payload": payload}
 
 
 @app.websocket("/ws")

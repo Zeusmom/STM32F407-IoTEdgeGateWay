@@ -21,7 +21,8 @@ extern "C" {
 #define TOUCH_PRESSED   1
 #define TOUCH_RELEASED  0
 
-/* 触摸状态 */
+/* 校准期间定期通知调用方，回调在触摸任务上下文执行。 */
+void touch_set_progress_callback(void (*callback)(void));
 uint8_t touch_init(void);                              /* 读校准参数，无效自动校准；返回 0=OK 1=校准失败(未完成) */
 uint8_t touch_is_pressed(void);                        /* 1=XY ADC 均在有效接触范围 */
 uint8_t touch_read_raw(int16_t *adx, int16_t *ady);    /* 8 次采样滤波后的 ADC 值；0=有效 */

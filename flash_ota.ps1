@@ -143,7 +143,7 @@ if (-not $BootOnly) {
     }
 }
 
-# -BootOnly 时也生成 app bin，方便 ota_server.py 直接使用
+# -BootOnly 时若有应用 ELF，也可生成 bin 供 RK3568 的 chunk1 服务使用
 if ($BootOnly -and (Test-Path $appElf)) {
     $needObjcopy = $true
     if (Test-Path $appBin) {

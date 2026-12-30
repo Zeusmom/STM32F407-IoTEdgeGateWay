@@ -53,13 +53,12 @@ SPI_HandleTypeDef hspi1;
 TIM_HandleTypeDef htim7;
 
 UART_HandleTypeDef huart1;
-UART_HandleTypeDef huart6;
 
 SRAM_HandleTypeDef hsram3;
 SRAM_HandleTypeDef hsram4;
 
 /* USER CODE BEGIN PV */
-volatile uint32_t g_tim7_1ms = 0;   /* TIM7 1ms 计数，Step1 验证用；移植 LVGL 后此中断里改调 lv_tick_inc(1) */
+volatile uint32_t g_tim7_1ms = 0;   /* 心跳日志用来核对系统节拍的独立计数 */
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -69,7 +68,6 @@ static void MX_TIM7_Init(void);
 static void MX_USART1_UART_Init(void);
 static void MX_SPI1_Init(void);
 static void MX_FSMC_Init(void);
-static void MX_USART6_UART_Init(void);
 static void MX_RTC_Init(void);
 static void MX_I2C2_Init(void);
 /* USER CODE BEGIN PFP */
@@ -78,7 +76,6 @@ static void MX_I2C2_Init(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-/* 所有应用任务已迁移至 App/app_tasks.c，main 仅通过 app_tasks_create() 创建 */
 /* USER CODE END 0 */
 
 /**
@@ -115,17 +112,16 @@ int main(void)
   MX_USART1_UART_Init();
   MX_SPI1_Init();
   MX_FSMC_Init();
-  MX_USART6_UART_Init();
   MX_RTC_Init();
   MX_I2C2_Init();
   /* USER CODE BEGIN 2 */
-  HAL_TIM_Base_Start_IT(&htim7);   /* Step1: 启动 TIM7 1ms 中断 */
+  HAL_TIM_Base_Start_IT(&htim7);   /* 启动界面毫秒时基 */
 
   w25_init();                      /* 先建 W25Q 互斥锁，再让任务并发访问 SPI1 */
 
-  app_tasks_create();              /* 创建全部应用任务（App/app_tasks.c 集中定义） */
+  app_tasks_create();
 
-  bsp_iwdg_init();                 /* Step17：启动 IWDG，约 8s 内由 wdg 任务开始喂狗 */
+  bsp_iwdg_init();                 /* 调度器启动后由看门狗任务统一喂狗 */
 
   vTaskStartScheduler();
   /* USER CODE END 2 */
@@ -363,39 +359,6 @@ static void MX_USART1_UART_Init(void)
   /* USER CODE BEGIN USART1_Init 2 */
 
   /* USER CODE END USART1_Init 2 */
-
-}
-
-/**
-  * @brief USART6 Initialization Function
-  * @param None
-  * @retval None
-  */
-static void MX_USART6_UART_Init(void)
-{
-
-  /* USER CODE BEGIN USART6_Init 0 */
-
-  /* USER CODE END USART6_Init 0 */
-
-  /* USER CODE BEGIN USART6_Init 1 */
-
-  /* USER CODE END USART6_Init 1 */
-  huart6.Instance = USART6;
-  huart6.Init.BaudRate = 115200;
-  huart6.Init.WordLength = UART_WORDLENGTH_8B;
-  huart6.Init.StopBits = UART_STOPBITS_1;
-  huart6.Init.Parity = UART_PARITY_NONE;
-  huart6.Init.Mode = UART_MODE_TX_RX;
-  huart6.Init.HwFlowCtl = UART_HWCONTROL_NONE;
-  huart6.Init.OverSampling = UART_OVERSAMPLING_16;
-  if (HAL_UART_Init(&huart6) != HAL_OK)
-  {
-    Error_Handler();
-  }
-  /* USER CODE BEGIN USART6_Init 2 */
-
-  /* USER CODE END USART6_Init 2 */
 
 }
 
@@ -640,7 +603,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
   if (htim->Instance == TIM7)
   {
     g_tim7_1ms++;
-    app_lvgl_tick_1ms();   /* Step11：LVGL 时间基准 lv_tick_inc(1) */
+    app_lvgl_tick_1ms();
   }
   /* USER CODE END Callback 1 */
 }

@@ -63,7 +63,6 @@ void fault_dump(uint32_t *stack, uint32_t exc_lr);
 /* External variables --------------------------------------------------------*/
 extern TIM_HandleTypeDef htim7;
 extern UART_HandleTypeDef huart1;
-extern UART_HandleTypeDef huart6;
 extern TIM_HandleTypeDef htim6;
 
 /* USER CODE BEGIN EV */
@@ -258,20 +257,6 @@ void TIM7_IRQHandler(void)
   /* USER CODE END TIM7_IRQn 1 */
 }
 
-/**
-  * @brief This function handles USART6 global interrupt.
-  */
-void USART6_IRQHandler(void)
-{
-  /* USER CODE BEGIN USART6_IRQn 0 */
-
-  /* USER CODE END USART6_IRQn 0 */
-  HAL_UART_IRQHandler(&huart6);
-  /* USER CODE BEGIN USART6_IRQn 1 */
-
-  /* USER CODE END USART6_IRQn 1 */
-}
-
 /* USER CODE BEGIN 1 */
 /**
   * @brief  HardFault 现场转储：打印 PC/LR 与故障状态寄存器后死循环。
@@ -287,10 +272,19 @@ void fault_dump(uint32_t *stack, uint32_t exc_lr)
     volatile uint32_t hfsr = SCB->HFSR;
     volatile uint32_t bfar = SCB->BFAR;
 
-    log_printf("\r\n[FAULT] HardFault! exc_lr=%08lX\r\n", (unsigned long)exc_lr);
-    log_printf("[FAULT] PC =%08lX  LR=%08lX\r\n", (unsigned long)pc, (unsigned long)lr);
-    log_printf("[FAULT] CFSR=%08lX HFSR=%08lX BFAR=%08lX\r\n",
-               (unsigned long)cfsr, (unsigned long)hfsr, (unsigned long)bfar);
+    bsp_uart_fault_puts("\r\n[FAULT] HardFault! exc_lr=");
+    bsp_uart_fault_hex(exc_lr);
+    bsp_uart_fault_puts("\r\n[FAULT] PC=");
+    bsp_uart_fault_hex(pc);
+    bsp_uart_fault_puts(" LR=");
+    bsp_uart_fault_hex(lr);
+    bsp_uart_fault_puts("\r\n[FAULT] CFSR=");
+    bsp_uart_fault_hex(cfsr);
+    bsp_uart_fault_puts(" HFSR=");
+    bsp_uart_fault_hex(hfsr);
+    bsp_uart_fault_puts(" BFAR=");
+    bsp_uart_fault_hex(bfar);
+    bsp_uart_fault_puts("\r\n");
     for (;;)
     {
     }

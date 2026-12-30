@@ -99,7 +99,7 @@
   </section>
 
   <section class="panel">
-    <div class="panel-head"><span class="title">远程控制</span><span class="hint">命令经 MQTT 下发，设备无 ACK，看板子动作确认</span></div>
+    <div class="panel-head"><span class="title">远程控制</span><span class="hint">本页仅显示发布结果；设备回执请按 cmd_id 查看 edge/ack</span></div>
     <div class="row">
       <button id="led-on">LED 开</button>
       <button id="led-off">LED 关</button>
@@ -107,14 +107,14 @@
     </div>
     <div class="row">
       <span class="hint">上报周期</span>
-      <input id="interval" type="number" min="10" max="300" step="10" value="10">
-      <span class="hint">秒（10~300）</span>
+      <input id="interval" type="number" min="1" max="300" step="1" value="5" required>
+      <span class="hint">秒（1~300）</span>
       <button id="interval-apply">应用</button>
     </div>
     <div class="row"><span id="feedback"></span></div>
   </section>
 
-  <footer>数据仅保存在本进程内存中，服务重启后清空。设备离线超过 30 秒会显示为离线。</footer>
+  <footer>数据仅保存在本进程内存中，服务重启后清空。30 秒未收到实时数据或诊断时显示离线。</footer>
 </div>
 
 <script>
@@ -123,10 +123,9 @@ const METRICS = {
   humi:  { label: "湿度", unit: "%RH" },
   lux:   { label: "光照", unit: "lx" },
   press: { label: "气压", unit: "hPa" },
-  uv:    { label: "UV",   unit: "指数" },
 };
 
-const state = { points: [], metric: "temp", rangeMin: 5, online: false, lastTs: 0 };
+const state = { points: [], metric: "temp", rangeMin: 5, online: false, lastTs: 0, lastRx: 0 };
 const cardsEl = document.getElementById("cards");
 const chart = document.getElementById("chart");
 const dotEl = document.getElementById("dot");
@@ -296,7 +295,12 @@ function setOnline(online, ts) {
     stateEl.textContent = "离线 · 等待数据";
     return;
   }
-  const t = ts ? new Date(ts * 1000) : new Date();
+  state.lastRx = performance.now();
+  if (!ts) {
+    stateEl.textContent = "在线 · 等待采样";
+    return;
+  }
+  const t = new Date(ts * 1000);
   const hhmmss = [t.getHours(), t.getMinutes(), t.getSeconds()]
     .map((n) => String(n).padStart(2, "0")).join(":");
   stateEl.textContent = `在线 · 最后数据 ${hhmmss}`;
@@ -304,7 +308,7 @@ function setOnline(online, ts) {
 }
 
 setInterval(() => {
-  if (state.online && Date.now() / 1000 - state.lastTs > 30) setOnline(false);
+  if (state.online && performance.now() - state.lastRx > 30000) setOnline(false);
 }, 5000);
 
 /* ---------- 历史与实时 ---------- */
@@ -314,7 +318,7 @@ async function loadHistory() {
     const d = await r.json();
     state.points = d.points || [];
     const last = state.points[state.points.length - 1];
-    if (last) { updateCards(last); state.lastTs = last.ts; setOnline(true, last.ts); }
+    if (last) { updateCards(last); state.lastTs = last.ts; }
     draw();
   } catch (e) {
     feedbackEl.textContent = "读取历史失败：" + e.message;
@@ -334,12 +338,14 @@ function connectWs() {
       updateCards(msg.data);
       setOnline(true, msg.data.ts);
       scheduleDraw();
+    } else if (msg.type === "heartbeat") {
+      setOnline(true, state.lastTs);
     } else if (msg.type === "hello") {
       if (msg.sample) {
         updateCards(msg.sample);
         state.lastTs = msg.sample.ts;
-        setOnline(msg.online, msg.sample.ts);
       }
+      setOnline(msg.online, state.lastTs);
     }
   };
 
@@ -373,8 +379,8 @@ document.getElementById("led-on").onclick = () => send("led", 1);
 document.getElementById("led-off").onclick = () => send("led", 0);
 document.getElementById("beep").onclick = () => send("beep", 1);
 document.getElementById("interval-apply").onclick = () => {
-  const v = Number(document.getElementById("interval").value);
-  send("interval", v);
+  const input = document.getElementById("interval");
+  if (input.reportValidity()) send("interval", input.valueAsNumber);
 };
 
 /* ---------- 启动 ---------- */
