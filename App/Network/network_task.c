@@ -1,4 +1,12 @@
-/* 仅网络任务调用 lwIP 原始接口，升级期间也通过同一入口轮询。 */
+/**
+  ******************************************************************************
+  * @file    network_task.c
+  * @brief   以太网协议栈和上层业务的统一轮询入口
+  *
+  *  - 网络任务独占 lwIP 原始接口，依次处理链路、消息、授时、命令、遥测和诊断。
+  *  - 升级下载期间复用轮询函数保持收发和任务签到，只有外层循环会启动下载。
+  ******************************************************************************
+  */
 #include "app_health.h"
 #include "app_probe.h"
 #include "network_task.h"
@@ -28,6 +36,7 @@ void network_poll(void)
     static uint8_t previous_link = 0xFFu;
     static uint32_t previous_errors;
 
+    /* 先处理网卡收包和协议超时，使后续状态机能看到本轮回调更新的结果。 */
     MX_LWIP_Process();
     uint8_t link_up = (uint8_t)(netif_is_link_up(&gnetif) != 0);
     eth_mqtt_step(link_up, telemetry_has_timed_out(xTaskGetTickCount()));
@@ -71,6 +80,7 @@ void vNetworkTask(void *argument)
     {
         network_poll();
 
+        /* 下载过程还会调用网络轮询，只有外层任务循环可以取走升级请求，防止重复进入下载。 */
         if (app_ota_pending())
         {
             LOG_INFO("[OTA] begin\r\n");

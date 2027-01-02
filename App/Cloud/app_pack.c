@@ -1,3 +1,13 @@
+/**
+  ******************************************************************************
+  * @file    app_pack.c
+  * @brief   将一帧传感器快照编码为上行 JSON
+  *
+  *  - 用采样序号作为报文编号，授时后才附加打包时的 UTC 秒和毫秒。
+  *  - 各通道按有效位独立格式化，缺测写成字符串 "null"，保留真实零值。
+  *  - 输出缓冲区由调用者提供，临时字符串和对象树在本次调用内释放。
+  ******************************************************************************
+  */
 #include "app_fixed.h"
 #include "app_pack.h"
 #include "app_time.h"
@@ -79,10 +89,19 @@ int app_pack_sensor_json(const sensor_msg_t *msg, char *out, uint32_t out_size)
         cJSON_AddStringToObject(params, "lux", "null");
     }
 
+    /* 外接光照原值为毫勒克斯，余数左侧补零，保证 1005 显示为 1.005。 */
+    if (msg->rs_lux_valid)
+    {
+        snprintf(val, sizeof(val), "%lu.%03lu",
+                 (unsigned long)(msg->rs_mlux / 1000u), (unsigned long)(msg->rs_mlux % 1000u));
+        cJSON_AddStringToObject(params, "lux_ext", val);
+    }
+    else cJSON_AddStringToObject(params, "lux_ext", "null");
+
     /* 气压（BMP280）：Pa 转 hPa 一位小数，失败报 null */
     if (msg->press_valid)
     {
-        uint32_t hpax10 = msg->press_pa / 10u;      /* 101320Pa → 10132 (0.1hPa) */
+        uint32_t hpax10 = msg->press_pa / 10u;      /* 例如 101320 帕换算为 1013.2 百帕 */
         snprintf(val, sizeof(val), "%lu.%lu",
                  (unsigned long)(hpax10 / 10u), (unsigned long)(hpax10 % 10u));
         cJSON_AddStringToObject(params, "press", val);

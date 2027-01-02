@@ -54,7 +54,7 @@ static const uint8_t s_seq_0xC1[] = {0x01};
 static const uint8_t s_seq_0xC5[] = {0x30, 0x30};
 static const uint8_t s_seq_0xC7[] = {0xB7};
 static const uint8_t s_seq_0x36[] = {LCD_MADCTL_LANDSCAPE};   /* MADCTL：MV=1 横屏 320x240，BGR 顺序 */
-static const uint8_t s_seq_0x3A[] = {0x55};   /* RGB565 / MCU 16bit */
+static const uint8_t s_seq_0x3A[] = {0x55};   /* 每个像素按 RGB565 编码，占 16 位 */
 static const uint8_t s_seq_0xB1[] = {0x00, 0x1A};
 static const uint8_t s_seq_0xB6[] = {0x0A, 0xA2};
 static const uint8_t s_seq_0xF2[] = {0x00};
@@ -84,8 +84,8 @@ static const lcd_init_item_t s_init_table[] =
     {0x26, 1,  0, s_seq_0x26},
     {0xE0, 15, 0, s_seq_0xE0},
     {0xE1, 15, 0, s_seq_0xE1},
-    {0x11, 0,  120, NULL},     /* Sleep Out，必须等 120ms */
-    {0x29, 0,  20,  NULL},     /* Display On */
+    {0x11, 0,  120, NULL},     /* 退出休眠后必须等待 120 毫秒 */
+    {0x29, 0,  20,  NULL},     /* 开启显示 */
 };
 
 /* ------------------------------ 基础接口 ---------------------------------- */
@@ -101,7 +101,7 @@ uint32_t lcd_read_id(uint8_t raw[5])
     LCD_BTR4 = (saved & ~LCD_DATAST_MASK) | (LCD_READ_DATAST << 8);
     __DSB();
 
-    lcd_wr_cmd(0xD3);                 /* Read ID4 */
+    lcd_wr_cmd(0xD3);                 /* 读取控制器标识 */
     for (uint8_t i = 0; i < 5; i++)
     {
         raw[i] = (uint8_t)lcd_rd_dat();
@@ -110,7 +110,7 @@ uint32_t lcd_read_id(uint8_t raw[5])
     LCD_BTR4 = saved;                 /* 恢复快速写时序 */
     __DSB();
 
-    /* ILI9341 典型返回：dummy, 0x00, 0x93, 0x41, 0x00 */
+    /* ILI9341 典型返回：首字节无效，随后为 0x00, 0x93, 0x41, 0x00 */
     return ((uint32_t)raw[2] << 8) | (uint32_t)raw[3];
 }
 
@@ -139,15 +139,15 @@ void lcd_init(void)
 
 void lcd_set_window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1)
 {
-    lcd_wr_cmd(0x2A);                 /* Column Address Set */
+    lcd_wr_cmd(0x2A);                 /* 设置起始列和结束列 */
     lcd_wr_dat(x0 >> 8); lcd_wr_dat(x0 & 0xFFu);
     lcd_wr_dat(x1 >> 8); lcd_wr_dat(x1 & 0xFFu);
 
-    lcd_wr_cmd(0x2B);                 /* Page Address Set */
+    lcd_wr_cmd(0x2B);                 /* 设置起始行和结束行 */
     lcd_wr_dat(y0 >> 8); lcd_wr_dat(y0 & 0xFFu);
     lcd_wr_dat(y1 >> 8); lcd_wr_dat(y1 & 0xFFu);
 
-    lcd_wr_cmd(0x2C);                 /* Memory Write */
+    lcd_wr_cmd(0x2C);                 /* 开始向指定窗口写入像素 */
 }
 
 void lcd_draw_point(uint16_t x, uint16_t y, uint16_t color)
@@ -160,6 +160,7 @@ void lcd_draw_point(uint16_t x, uint16_t y, uint16_t color)
     lcd_wr_dat(color);
 }
 
+/* 窗口两端均包含在绘制范围内，调用方按行连续提供像素，写完后才可复用缓冲区。 */
 void lcd_blit(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1, const uint16_t *pixels)
 {
     if (pixels == NULL || x0 > x1 || y0 > y1 || x1 >= LCD_WIDTH || y1 >= LCD_HEIGHT)

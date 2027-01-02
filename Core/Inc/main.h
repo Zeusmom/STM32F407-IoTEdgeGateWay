@@ -1,9 +1,11 @@
 /* USER CODE BEGIN Header */
 /**
   ******************************************************************************
-  * @file           : main.h
-  * @brief          : Header for main.c file.
-  *                   This file contains the common defines of the application.
+  * @file    main.h
+  * @brief   网关主程序与板级驱动共享的引脚定义和声明
+  *
+  *  - 引脚名称与工程配置中的标签对应，驱动通过端口和引脚宏访问硬件。
+  *  - 独立毫秒计数由 TIM7 中断更新，供运行心跳与调度节拍对照。
   ******************************************************************************
   * @attention
   *
@@ -73,6 +75,10 @@ void Error_Handler(void);
 #define KEY0_GPIO_Port GPIOF
 #define LCD_BL_Pin GPIO_PIN_10
 #define LCD_BL_GPIO_Port GPIOF
+#define RS485_DE_Pin GPIO_PIN_2
+#define RS485_DE_GPIO_Port GPIOC
+#define RS485_RE_Pin GPIO_PIN_3
+#define RS485_RE_GPIO_Port GPIOC
 #define T_CLK_Pin GPIO_PIN_5
 #define T_CLK_GPIO_Port GPIOA
 #define T_CS_Pin GPIO_PIN_0
@@ -83,8 +89,8 @@ void Error_Handler(void);
 #define T_MISO_GPIO_Port GPIOB
 #define T_PEN_Pin GPIO_PIN_11
 #define T_PEN_GPIO_Port GPIOF
-#define RS485_RE_Pin GPIO_PIN_6
-#define RS485_RE_GPIO_Port GPIOG
+#define ONBOARD_485_RE_Pin GPIO_PIN_6
+#define ONBOARD_485_RE_GPIO_Port GPIOG
 #define BEED_Pin GPIO_PIN_7
 #define BEED_GPIO_Port GPIOG
 #define W25_CS_Pin GPIO_PIN_8

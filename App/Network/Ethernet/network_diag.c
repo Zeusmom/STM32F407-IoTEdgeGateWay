@@ -1,3 +1,12 @@
+/**
+  ******************************************************************************
+  * @file    network_diag.c
+  * @brief   汇总网关运行诊断并检查新固件的启动确认条件
+  *
+  *  - 上线时立即上报，此后每十秒汇总任务栈、堆、传感器、缓存和网络统计。
+  *  - 仅在诊断提交成功、近期有有效板载采样且本会话实时上报已确认时尝试确认启动。
+  ******************************************************************************
+  */
 #include "network_diag.h"
 #include "runtime_config.h"
 #include "app_config.h"
@@ -25,11 +34,21 @@ extern volatile uint32_t g_eth_tx_err;
 extern volatile uint32_t g_eth_last_st;
 extern volatile uint32_t g_eth_errcode;
 
+static int station_json(char *buf, size_t capacity, const char *key, unsigned addr,
+                        const rs_poll_stats_t *s)
+{
+    return snprintf(buf, capacity,
+        ",\"%s\":{\"addr\":%u,\"total\":%lu,\"ok\":%lu,\"timeout\":%lu,\"crc\":%lu,\"failures\":%u}",
+        key, addr, (unsigned long)s->total, (unsigned long)s->ok,
+        (unsigned long)s->timeout, (unsigned long)s->crc, (unsigned)s->failures);
+}
+
 void network_diag_step(uint32_t now, uint8_t online, int sync_result)
 {
     static uint32_t anchor;
-    static char json[992];
+    static char json[1536];
     static uint8_t was_online;
+    /* 只推进已经过完的整秒，保留余下节拍，避免频繁轮询时反复舍弃不足一秒的时间。 */
     uint32_t elapsed = (now - anchor) / configTICK_RATE_HZ;
     anchor += elapsed * configTICK_RATE_HZ;
     s_uptime_seconds += elapsed;
@@ -52,16 +71,28 @@ void network_diag_step(uint32_t now, uint8_t online, int sync_result)
     s_diag_tick = now;
 
     sensor_msg_t message;
+    /* 每次诊断都从序号零查询当前快照，是否新鲜取决于采样时间，而非上次诊断的读取位置。 */
     uint32_t sequence = 0u;
     int fresh = app_sensor_fetch_latest(&message, &sequence, NULL) &&
                 now - message.tick_ms < pdMS_TO_TICKS(3000u);
     json[0] = '{';
     char *p = json + 1;
     size_t left = sizeof(json) - 1u;
+    /* 每段格式化后都核对剩余空间，截断时放弃整份报文，避免发送不完整的对象。 */
     int n = app_tasks_diag_json(p, left);
     if (n <= 0 || (size_t)n >= left) return;
     p += n;
     left -= (size_t)n;
+    if (fresh) {
+        n = station_json(p, left, "rs_th", RS485_TH_ADDR, &message.rs_th_stats);
+        if (n <= 0 || (size_t)n >= left) return;
+        p += n;
+        left -= (size_t)n;
+        n = station_json(p, left, "rs_light", RS485_LUX_ADDR, &message.rs_light_stats);
+        if (n <= 0 || (size_t)n >= left) return;
+        p += n;
+        left -= (size_t)n;
+    }
 
 #if LWIP_STATS && MEM_STATS
     uint32_t heap_free = (uint32_t)(lwip_stats.mem.avail - lwip_stats.mem.used);
@@ -111,6 +142,7 @@ void network_diag_step(uint32_t now, uint8_t online, int sync_result)
         (unsigned long)ntp.replies, (unsigned long)ntp.timeouts,
         (unsigned long)ntp.send_errors, (unsigned long)ntp.alloc_errors,
         (unsigned long)ntp.pbuf_frees);
+    /* 诊断提交与实时属性确认是两个条件；启动时间和任务健康由升级模块再次检查。 */
     if (written <= 0 || (size_t)written >= left ||
         eth_mqtt_publish_diag(json, (uint16_t)(p - json + written)) != 0)
     {

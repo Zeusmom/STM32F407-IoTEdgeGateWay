@@ -1,10 +1,10 @@
 /**
   ******************************************************************************
   * @file    boot_main.c
-  * @brief   最小 OTA Bootloader：校验应用向量表并跳转
+  * @brief   网关引导入口：检查升级状态、校验应用向量表并跳转
   *
   * 运行在 HSI 16MHz，不依赖 HAL/FreeRTOS/LVGL。
-  * 只使用 USART1(PA9/PA10) 输出日志、PE3 指示错误。
+  * 使用 SPI1 访问升级存储区，USART1 输出日志，PE3 指示错误。
   ******************************************************************************
   */
 
@@ -42,7 +42,7 @@ static void boot_uart_init(void)
     RCC->AHB1ENR |= RCC_AHB1ENR_GPIOAEN;
     RCC->APB2ENR |= RCC_APB2ENR_USART1EN;
 
-    /* PA9 = USART1_TX, PA10 = USART1_RX, AF7 */
+    /* PA9、PA10 使用第七复用功能，分别对应串口发送和接收。 */
     GPIOA->MODER = (GPIOA->MODER & ~((3U << 18) | (3U << 20)))
                  | (2U << 18) | (2U << 20);
     GPIOA->AFR[1] = (GPIOA->AFR[1] & ~((0xFU << 4) | (0xFU << 8)))
@@ -106,6 +106,7 @@ static void boot_delay(volatile uint32_t n)
     }
 }
 
+/* 切换前清理引导阶段的中断状态，应用从自身向量表取得初始栈顶和复位入口。 */
 static void boot_jump(uint32_t addr)
 {
     uint32_t sp = *(volatile uint32_t *)addr;

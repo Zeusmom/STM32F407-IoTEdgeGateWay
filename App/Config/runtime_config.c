@@ -1,3 +1,12 @@
+/**
+  ******************************************************************************
+  * @file    runtime_config.c
+  * @brief   上报周期的恢复、在线修改与延后保存
+  *
+  *  - 从 AT24C02 的 0x40 读取八字节记录，标识、校验和及周期范围均通过才采用。
+  *  - 更新先在内存生效，网络任务统一写入；写失败后间隔五秒再尝试。
+  ******************************************************************************
+  */
 #include "runtime_config.h"
 #include "app_config.h"
 #include "bsp_i2c_at24c02.h"
@@ -28,6 +37,7 @@ void runtime_config_init(void)
     if (bytes[0] != CONFIG_MAGIC0 || bytes[1] != CONFIG_MAGIC1 ||
         bytes[7] != config_sum(bytes, 7u)) return;
 
+    /* 旧格式把秒数按低字节在前存放，读取后再换算为内部使用的毫秒。 */
     uint32_t seconds = (uint32_t)bytes[3] | ((uint32_t)bytes[4] << 8);
     if (seconds < CLOUD_PUB_MIN_S || seconds > CLOUD_PUB_MAX_S) return;
     s_interval_ms = seconds * 1000u;
@@ -62,6 +72,7 @@ void runtime_config_step(void)
     static uint32_t failed_at;
     if (!s_save_requested) return;
     if (retry && xTaskGetTickCount() - failed_at < pdMS_TO_TICKS(5000u)) return;
+    /* 在同一临界区取出本次待保存值并清除请求；写入期间发生的新修改仍会触发下一轮保存。 */
     taskENTER_CRITICAL();
     uint16_t seconds = (uint16_t)(s_interval_ms / 1000u);
     s_save_requested = 0u;

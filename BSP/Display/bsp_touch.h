@@ -21,14 +21,14 @@ extern "C" {
 #define TOUCH_PRESSED   1
 #define TOUCH_RELEASED  0
 
-/* 校准期间定期通知调用方，回调在触摸任务上下文执行。 */
+/* 校准期间定期通知调用方，回调在执行校准的界面任务中运行。 */
 void touch_set_progress_callback(void (*callback)(void));
 uint8_t touch_init(void);                              /* 读校准参数，无效自动校准；返回 0=OK 1=校准失败(未完成) */
 uint8_t touch_is_pressed(void);                        /* 1=XY ADC 均在有效接触范围 */
 uint8_t touch_read_raw(int16_t *adx, int16_t *ady);    /* 8 次采样滤波后的 ADC 值；0=有效 */
 uint8_t touch_read_fast(int16_t *adx, int16_t *ady);   /* 单对 ADC 采样（诊断/释放检测用） */
-uint8_t touch_read(int16_t *x, int16_t *y);            /* 校准后屏幕坐标（越界返回 1，坐标仍有效可裁剪） */
-uint8_t touch_calibrate(void);                         /* 主动重新校准（LVGL 设置页/串口命令可调） */
+uint8_t touch_read(int16_t *x, int16_t *y);            /* 采样失败返回 1；成功返回 0，有校准时输出像素，否则输出原始值，不裁剪。 */
+uint8_t touch_calibrate(void);                         /* 由系统页确认后启动四点校准 */
 
 #ifdef __cplusplus
 }

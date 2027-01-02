@@ -185,6 +185,7 @@ int bmp280_read(uint32_t *press_pa, int16_t *temp_x10)
     adc_P = (int32_t)(((uint32_t)d[0] << 12) | ((uint32_t)d[1] << 4) | ((uint32_t)d[2] >> 4));
     adc_T = (int32_t)(((uint32_t)d[3] << 12) | ((uint32_t)d[4] << 4) | ((uint32_t)d[5] >> 4));
 
+    /* 必须先计算同一帧的温度补偿中间量，随后计算气压时会读取该值。 */
     t  = bmp280_compensate_T(adc_T);     /* 0.01℃ */
     pa = bmp280_compensate_P(adc_P);
     if (pa == 0u)

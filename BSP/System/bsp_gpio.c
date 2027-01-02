@@ -3,11 +3,11 @@
   * @file    bsp_gpio.c
   * @brief   板级 GPIO 驱动实现：LED/KEY/BEEP
   *
-  *  引脚初始化由 CubeMX 在 MX_GPIO_Init() 中完成（User Label 已配置），
+  *  引脚初始化由 CubeMX 在 MX_GPIO_Init() 中完成（已配置引脚标签），
   *  本文件只提供运行时封装与按键扫描。
   *
   *  key_scan 用法：由 FreeRTOS 任务以 10ms 固定周期调用（vTaskDelay(10)），
-  *  内部状态机完成消抖，按下产生一次事件、松开后才允许下一次事件。
+  *  内部状态机完成消抖，确认按下后等待松开，连续两次检测到松开才返回一次单击事件。
   ******************************************************************************
   */
 #include "bsp_gpio.h"
@@ -45,7 +45,7 @@ key_event_t key_scan(void)
     static uint8_t key_no = 0;              /* 1~4 对应 KEY0~KEY3 */
     key_event_t event = KEY_NONE;
 
-    /* 读当前按下状态：bit0=KEY0 ... bit3=KEY3（同时按下取先检测到的） */
+    /* 记录按键编号 1 至 4，零表示未按下；同时按下时取最先检测到的按键。 */
     uint8_t now = 0;
     if (KEY0_DOWN()) { now = 1; }
     else if (KEY1_DOWN()) { now = 2; }

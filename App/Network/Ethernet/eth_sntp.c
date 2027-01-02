@@ -1,3 +1,12 @@
+/**
+  ******************************************************************************
+  * @file    eth_sntp.c
+  * @brief   通过非阻塞网络查询校准实时时钟
+  *
+  *  - 按顺序尝试三台时间服务器，每次等待应答最多约一点五秒，整轮结束后间隔一分钟。
+  *  - 接收回调校验来源和时间字段，轮询函数释放查询资源并写入北京时间。
+  ******************************************************************************
+  */
 #include "eth_sntp.h"
 #include "app_config.h"
 #include "app_time.h"
@@ -45,6 +54,7 @@ static void receive_time(void *arg, struct udp_pcb *pcb, struct pbuf *packet,
         ((bytes[0] & 0x38u) == 0x18u || (bytes[0] & 0x38u) == 0x20u) &&
         bytes[1] > 0u && bytes[1] < 16u)
     {
+        /* 发送时间戳按网络字节序存放，前四字节为整秒，后四字节为以二的三十二次方为分母的小数。 */
         uint32_t seconds = ((uint32_t)bytes[40] << 24) |
                            ((uint32_t)bytes[41] << 16) |
                            ((uint32_t)bytes[42] << 8) | bytes[43];
@@ -53,6 +63,7 @@ static void receive_time(void *arg, struct udp_pcb *pcb, struct pbuf *packet,
             uint32_t fraction = ((uint32_t)bytes[44] << 24) |
                                 ((uint32_t)bytes[45] << 16) |
                                 ((uint32_t)bytes[46] << 8) | bytes[47];
+            /* 先扩展至六十四位再乘一千，取乘积高三十二位即得到秒内毫秒数。 */
             s_epoch_ms = (uint16_t)(((uint64_t)fraction * 1000u) >> 32);
             s_epoch = seconds - SNTP_EPOCH_DELTA;
             s_got_reply = 1u;
@@ -156,6 +167,7 @@ int eth_sntp_step(uint8_t link_up)
 
     if (s_pcb != NULL)
     {
+        /* 用差值判断截止时刻，即使截止节拍恰好回绕到零，也能区分等待和超时。 */
         if ((int32_t)(now - s_deadline) < 0) return 0;
         close_query();
         ++s_stats.timeouts;

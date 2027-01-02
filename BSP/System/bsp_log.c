@@ -1,3 +1,12 @@
+/**
+  ******************************************************************************
+  * @file    bsp_log.c
+  * @brief   按等级过滤日志并由独立任务串行输出
+  *
+  *  - 启动阶段直接写串口，建立队列后按整行复制，业务任务无需等待串口发送。
+  *  - 静态队列可容纳十六行；队列满或串口发送失败时累计丢弃次数。
+  ******************************************************************************
+  */
 #include "bsp_log.h"
 #include "bsp_uart.h"
 #include "FreeRTOS.h"
@@ -71,6 +80,7 @@ void log_write(log_level_t level, const char *fmt, ...)
     int len = vsnprintf(line.text + off, sizeof line.text - off, fmt, args);
     va_end(args);
     if (len <= 0) return;
+    /* 格式化返回的是未截断时所需长度。超长时只发送有效区，末尾补回换行，避免两行粘连。 */
     if ((size_t)len >= sizeof line.text - off)
     {
         line.len = sizeof line.text - 1u;

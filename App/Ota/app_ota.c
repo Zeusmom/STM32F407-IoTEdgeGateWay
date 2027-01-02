@@ -1,14 +1,14 @@
 /**
   ******************************************************************************
   * @file    app_ota.c
-  * @brief   OTA 下载实现
+  * @brief   固件暂存、整包校验与首次启动确认
   *
   *  流程：
   *    1. 网络任务独占 lwIP；OTA 下载期间继续轮询 MQTT
   *    2. 按固件大小预擦除 W25Q 暂存区（4KB 扇区）
-  *    3. 通过 lwIP raw TCP 接收 chunk1 帧
+  *    3. 通过 lwIP 原始接口接收分块协议帧
   *    4. 边收边写 W25Q、累计 CRC32
-  *    5. CRC 通过后写元数据 READY，复位；Bootloader 负责搬运
+  *    5. CRC 通过后写元数据 READY，复位后由引导程序搬运
   ******************************************************************************
   */
 #include "app_ota.h"
@@ -54,6 +54,7 @@ void app_ota_boot_init(void)
     ota_journal_t j;
     int rc = ota_load(&j);
     if (!rc) boot_meta = j.current;
+    /* 读取元数据失败时也按试运行处理，防止尚未确认状态就接受下一次升级。 */
     trial = rc || boot_meta.state == OTA_ST_TESTING;
     LOG_INFO("[OTA] boot state=%lu crc=%08lX seq=%lu\r\n", (unsigned long)boot_meta.state,
                (unsigned long)boot_meta.fw_crc, (unsigned long)boot_meta.seq);
@@ -70,6 +71,7 @@ int app_ota_trial_expired(void)
     return trial && xTaskGetTickCount() >= pdMS_TO_TICKS(90000u);
 }
 
+/* 试运行记录是引导程序的回滚依据，普通下载流程不能覆盖它。 */
 static int meta_write(uint32_t state, uint32_t size, uint32_t crc)
 {
     ota_journal_t j;
@@ -83,6 +85,7 @@ static int meta_write(uint32_t state, uint32_t size, uint32_t crc)
 void app_ota_confirm_boot(void)
 {
     ota_journal_t j;
+    /* 最早在启动二十秒后确认；达到九十秒、任务停滞或无法读取元数据时均不提交。 */
     if (!trial || xTaskGetTickCount() < pdMS_TO_TICKS(20000u) ||
         app_ota_trial_expired() || app_health_stalled() || ota_load(&j)) return;
     if (j.current.state == OTA_ST_TESTING && ota_commit(&j, OTA_ST_CONFIRMED)) return;
@@ -149,6 +152,7 @@ static int ota_fail(void)
 
 int app_ota_run(void)
 {
+    /* 先减一再整除，镜像恰好占满整数个块时仍得到从零开始的最后一块编号。 */
     uint32_t final_seq = (s_req.size - 1u) / OTA_CHUNK_SIZE;
     uint32_t sectors;
     uint32_t i;
@@ -161,7 +165,7 @@ int app_ota_run(void)
     LOG_INFO("[OTA] start %s:%u size=%lu\r\n",
                s_req.host, (unsigned)s_req.port, (unsigned long)s_req.size);
 
-    /* 先把元数据置 EMPTY：下载/擦除中途掉电时 Bootloader 不会误用旧 READY */
+    /* 先把元数据置 EMPTY：下载/擦除中途掉电时引导程序不会误用旧的就绪记录 */
     if (meta_write(OTA_ST_EMPTY, 0u, 0u) != 0)
     {
         LOG_ERROR("[OTA] meta invalidate failed\r\n");
@@ -187,6 +191,7 @@ int app_ota_run(void)
 
     if (ota_transport_download(s_req.host, s_req.port, s_req.size, ota_progress_update, &crc) != 0) return ota_fail();
 
+    /* 传输层累计的是固件数据本身，最终取反后再与命令中的整包校验值比较。 */
     crc ^= 0xFFFFFFFFu;
     if (crc != s_req.crc)
     {

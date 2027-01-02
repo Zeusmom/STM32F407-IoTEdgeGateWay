@@ -1,9 +1,11 @@
 /* USER CODE BEGIN Header */
 /**
   ******************************************************************************
-  * File Name          : LWIP.h
-  * Description        : This file provides code for the configuration
-  *                      of the LWIP.
+  * @file    lwip.h
+  * @brief   以太网协议栈的初始化与轮询接口
+  *
+  *  - 网络任务先初始化网络接口，再反复调用处理函数接收数据并推进协议定时器。
+  *  - 本工程采用轮询模式，外设中断和其他任务不直接执行这一处理函数。
   ******************************************************************************
   * @attention
   *
@@ -52,10 +54,10 @@ void MX_LWIP_Init(void);
 
 #if !WITH_RTOS
 /* USER CODE BEGIN 1 */
-/* Function defined in lwip.c to:
- *   - Read a received packet from the Ethernet buffers
- *   - Send it to the lwIP stack for handling
- *   - Handle timeouts if NO_SYS_NO_TIMERS not set
+/* 网络任务轮询入口，职责如下：
+ *   - 从以太网接收缓冲区取出数据包。
+ *   - 将数据包交给协议栈处理。
+ *   - 启用协议定时器时检查待处理的超时事件。
  */
 void MX_LWIP_Process(void);
 

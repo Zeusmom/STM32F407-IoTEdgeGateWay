@@ -5,17 +5,17 @@
   *
   *  布局：Flash 尾部 4MB，256B 定长槽位，共 16384 条。
   *    0..15   记录头：magic/state/seq/len/payload_crc/header_crc
-  *    16..255 JSON 载荷（实际使用 ≤191B）
+  *    16..255 JSON 载荷（最多 240 字节，不含结尾空字符）
   *
   *  掉电安全：
   *    1) 先写整条记录，state=WRITING；
   *    2) 再二次编程记录头，state=COMMITTED；
   *    中途掉电的记录在扫描时因状态/CRC 不符被忽略。
   *    补传成功后只把 state 改成 SENT（1->0，无需擦除），若此时掉电，
-  *    最坏结果是重发一条，即 at-least-once，不丢数据。
+  *    该条可能在重启后再次发送，接收端需允许重复记录。
   *
   *  指针不单独落盘：上电只扫 16B 头即可重建，避免每写一条就擦头扇区。
-  *  写指针始终对齐到下一扇区再启用，防止擦除时误伤未补传记录。
+  *  重建写指针时对齐到下一扇区再启用，防止擦除时误伤未补传记录。
   *  缓存满时丢弃新数据（保住最老未发送数据），由 dropped 计数诊断。
   ******************************************************************************
   */
@@ -133,7 +133,7 @@ static int oc_parse_hdr(const uint8_t *h, uint8_t *state, uint32_t *seq,
     return 1;
 }
 
-/* 把当前读槽标记为 SENT 并推进（重复调用安全） */
+/* 将当前读槽标记为已发送，写入成功后才推进到下一槽。 */
 static int oc_invalidate_read(void)
 {
     uint8_t st = OC_ST_SENT;
@@ -166,6 +166,7 @@ void offline_cache_init(void)
         if (!oc_parse_hdr(s_hdr, &state, &seq, NULL, NULL)) continue;
         if (state != OC_ST_COMMITTED && state != OC_ST_SENT) continue;
 
+        /* 已发送记录也参与确定最新写入位置，只有待补传记录才参与确定队首。 */
         if (!have_any || seq > max_seq)
         {
             max_seq = seq;
@@ -258,6 +259,7 @@ int offline_cache_peek(char *out, int cap, int *out_len, uint32_t *seq)
         if ((int)len >= cap) return -1;
 
         if (w25_read(addr + OC_HDR_SIZE, s_slot, len) != W25_OK) return -1;
+        /* 记录头通过检查仍可能遇到载荷损坏，跳过坏记录以免后续正常数据一直无法补传。 */
         if (oc_crc16(s_slot, len) != pcrc)
         {
             if (oc_invalidate_read() != 0) return -1;

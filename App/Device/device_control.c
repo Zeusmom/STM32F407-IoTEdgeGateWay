@@ -1,3 +1,12 @@
+/**
+  ******************************************************************************
+  * @file    device_control.c
+  * @brief   协调按键、界面和远程命令对指示灯与蜂鸣器的控制
+  *
+  *  - 蜂鸣器区分手动常响、短鸣测试、间歇报警和报警静音，报警优先。
+  *  - 按键任务周期检查经过的时间，完成短鸣关断和报警节奏切换。
+  ******************************************************************************
+  */
 #include "device_control.h"
 #include "bsp_gpio.h"
 #include "FreeRTOS.h"
@@ -42,6 +51,7 @@ uint8_t device_beep_on(void)
 
 static int alarm_owns_beep(void)
 {
+    /* 静音只关闭输出，报警仍占用蜂鸣器，普通测试请求不能打破静音。 */
     return s_mode == BEEP_ALARM || s_mode == BEEP_MUTED;
 }
 
@@ -78,6 +88,7 @@ void device_alarm_set(uint8_t active, uint8_t muted)
     if (active)
     {
         beep_mode_t next = muted ? BEEP_MUTED : BEEP_ALARM;
+        /* 仅在模式变化时重置计时起点，持续越限的每次采样都不应重新触发第一声。 */
         if (next != s_mode) set_mode(next);
     }
     else if (alarm_owns_beep())

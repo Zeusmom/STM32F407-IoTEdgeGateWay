@@ -24,7 +24,7 @@ extern "C" {
 #define AT24C02_ERR_PARAM    2u
 
 uint8_t at24c02_init(void);        /* 使能 DWT 微秒延时、总线置空闲态 */
-uint8_t at24c02_read(uint8_t addr, uint8_t *buf, uint16_t len);         /* 任意长度读（自动跨页连续读） */
+uint8_t at24c02_read(uint8_t addr, uint8_t *buf, uint16_t len);         /* 允许跨页连续读取，调用方应确保范围不超过器件容量。 */
 uint8_t at24c02_write(uint8_t addr, const uint8_t *buf, uint16_t len);  /* 页写自动拆分 + ACK 轮询 */
 
 #ifdef __cplusplus

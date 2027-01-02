@@ -1,4 +1,11 @@
 @echo off
+REM ******************************************************************************
+REM * @file    start.bat
+REM * @brief   启动本地消息服务器和调试网页  *
+REM *
+REM *  - 先尝试停止同名系统服务，再检查本机 1883 端口是否已有监听。  *
+REM *  - 网页服务在当前窗口运行，独立启动的消息服务器需另行关闭。  *
+REM ******************************************************************************
 setlocal
 set "MOSQ_DIR=D:\File\Mosquitto"
 cd /d "%~dp0"
@@ -10,7 +17,7 @@ if not exist "%MOSQ_DIR%\mosquitto.exe" (
     exit /b 1
 )
 
-rem Stop the Windows service version first, or two brokers fight for port 1883.
+rem 先尝试停止系统服务中的消息服务器，避免两个实例争用同一端口。  *
 net stop mosquitto >nul 2>&1
 
 netstat -ano | findstr ":1883" | findstr "LISTENING" >nul

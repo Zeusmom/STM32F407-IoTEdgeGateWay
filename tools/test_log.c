@@ -1,4 +1,12 @@
-/* Host-only FreeRTOS and UART substitutes for the production logger. */
+/**
+  ******************************************************************************
+  * @file    test_log.c
+  * @brief   分级日志和串口输出队列的主机测试
+  *
+  *  - 模拟静态任务、消息队列和串口，按需运行日志任务并收集实际输出。
+  *  - 检查等级过滤、发送顺序、队列溢出、串口失败和长行截断处理。
+  ******************************************************************************
+  */
 #include <assert.h>
 #include <setjmp.h>
 #include <stddef.h>
@@ -54,7 +62,7 @@ static int xQueueSend(QueueHandle_t q, const void *item, uint32_t wait)
 static int xQueueReceive(QueueHandle_t q, void *item, uint32_t wait)
 {
     assert(wait == portMAX_DELAY);
-    /* Stop the real task loop where the scheduler would block it. */
+    /* 队列为空时实际调度器会阻塞任务，测试在此退出任务循环。 */
     if (!q->count) longjmp(empty, 1);
     memcpy(item, q->pool, q->size);
     memmove(q->pool, q->pool + q->size, --q->count * q->size);

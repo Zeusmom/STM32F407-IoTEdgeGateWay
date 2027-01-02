@@ -1,3 +1,12 @@
+/**
+  ******************************************************************************
+  * @file    gui_page_control.c
+  * @brief   控制页的指示灯、蜂鸣测试与上报周期编辑
+  *
+  *  - 开关状态从设备控制模块回读，确保按键和远程操作也能反映到界面。
+  *  - 增减按钮只修改待确认值，当前生效周期单独显示，确认后才提交。
+  ******************************************************************************
+  */
 #include "gui_internal.h"
 #include "app_config.h"
 #include "app_cloud.h"
@@ -31,6 +40,7 @@ void gui_page_control_update(void)
     {
         lv_label_set_text_fmt(s_interval_val, "%lu s", (unsigned long)s_interval_edit);
     }
+    /* 远程命令可能在编辑期间改变上报周期，只更新生效值，保留用户尚未确认的输入。 */
     if (s_interval_now != NULL)
     {
         lv_label_set_text_fmt(s_interval_now, "生效 %lu s",
@@ -62,7 +72,7 @@ static void interval_edit_event(lv_event_t *e)
     gui_page_control_update();
 }
 
-/* 确认键：把编辑值下发给云端任务（并写入 EEPROM） */
+/* 确认后立即更新内存中的周期，由网络任务异步保存到 EEPROM。 */
 static void interval_confirm_event(lv_event_t *e)
 {
     (void)e;

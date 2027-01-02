@@ -1,7 +1,7 @@
 /**
   ******************************************************************************
   * @file    boot_w25q.c
-  * @brief   Bootloader 用 W25Q128 最小驱动
+  * @brief   引导阶段通过 SPI1 寄存器访问 W25Q128
   *
   *  SPI1: PB3(SCK)/PB4(MISO)/PB5(MOSI), CS=PG8
   *  HSI 16MHz -> SPI1 /4 = 4MHz
@@ -104,7 +104,7 @@ static int wait_busy(void)
 
 void boot_w25q_init(void)
 {
-    /* PB3/PB4/PB5 = SPI1 AF5 */
+    /* 将 PB3、PB4、PB5 配置为 SPI1 的第五复用功能。 */
     RCC->AHB1ENR |= RCC_AHB1ENR_GPIOBEN | RCC_AHB1ENR_GPIOGEN;
     RCC->APB2ENR |= RCC_APB2ENR_SPI1EN;
 
@@ -145,6 +145,7 @@ int boot_w25q_read(uint32_t addr, uint8_t *buf, uint32_t len)
     return spi_failed ? -1 : 0;
 }
 
+/* 页编程不能跨越页边界，每段按本页剩余空间拆分，写入期间无需任务调度器。 */
 int boot_w25q_write(uint32_t addr, const uint8_t *buf, uint32_t len)
 {
     uint32_t done = 0u;

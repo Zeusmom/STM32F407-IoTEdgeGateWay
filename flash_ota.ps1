@@ -1,6 +1,10 @@
-﻿# flash_ota.ps1
-# 一键编译并烧录 OTA 分区：Bootloader -> 0x08000000，应用 -> 0x08010000
-#
+﻿# ******************************************************************************
+# * @file    flash_ota.ps1
+# * @brief   按升级分区构建并烧录引导程序和应用
+# *
+# *  - 引导程序从 0x08000000 启动，应用从 0x08010000 启动，两者可分别更新。
+# *  - 全片擦除会同时清除两个分区，日常只更新应用时应保留引导区。
+# ******************************************************************************
 # 常用：
 #   .\flash_ota.ps1                    编译 + 烧录 Bootloader 和应用
 #   .\flash_ota.ps1 -BootOnly          只烧 Bootloader
@@ -58,7 +62,7 @@ function Search-CubeIdeTool {
     return $null
 }
 
-# STM32_Programmer_CLI: env STLINK_CLI -> PATH -> standard install -> CubeIDE plugin
+# 烧录工具查找顺序：环境变量 STLINK_CLI、系统搜索路径、常见安装目录、开发环境插件。
 $cli = Find-FirstExisting @(
     $env:STLINK_CLI,
     (Get-Command STM32_Programmer_CLI -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source),
@@ -70,7 +74,7 @@ if (-not $cli) {
     throw "找不到 STM32_Programmer_CLI.exe：请安装 STM32CubeProgrammer，或设置环境变量 STLINK_CLI 指向其路径"
 }
 
-# arm-none-eabi-objcopy: env GCC_PATH -> PATH -> CubeIDE gnu-tools
+# 镜像转换工具查找顺序：环境变量 GCC_PATH、系统搜索路径、开发环境自带工具链。
 $objcopy = Find-FirstExisting @(
     $(if ($env:GCC_PATH) { Join-Path $env:GCC_PATH "arm-none-eabi-objcopy.exe" }),
     (Get-Command arm-none-eabi-objcopy -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source),

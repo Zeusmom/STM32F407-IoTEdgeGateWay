@@ -1,3 +1,12 @@
+/**
+  ******************************************************************************
+  * @file    test_ota_transport.c
+  * @brief   应用端分块下载和启动确认的主机模拟
+  *
+  *  - 分段投递固件并截获应答，验证校验失败重传和重复块不会造成重复写入。
+  *  - 模拟暂存区与元数据写入，检查最终回执、复位条件和试运行时间限制。
+  ******************************************************************************
+  */
 #include <assert.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -158,6 +167,7 @@ static void make_frame(void)
     frame_length = 20u + len;
 }
 
+/* 逐段向注册的接收回调递送数据，模拟一次网络收包只带来部分帧内容的情形。 */
 void network_poll(void)
 {
     if (!pcb.recv || image_offset >= TEST_IMAGE_SIZE) return;

@@ -4,11 +4,11 @@
   * @brief   LVGL 显示端口实现
   *
   *  布局（外部 SRAM 1MB 头部，双缓冲共 51,200B）：
-  *    0x68000000 ~ 0x680063FF  draw buffer 1（320 x 40 x 2B = 25600B）
-  *    0x68006400 ~ 0x6800C7FF  draw buffer 2（双缓冲）
+  *    0x68000000 ~ 0x680063FF  第一块绘制缓冲区（320 x 40 x 2B = 25600B）
+  *    0x68006400 ~ 0x6800C7FF  第二块绘制缓冲区（双缓冲）
   *
   *  LVGL 内核堆在 CCM（lv_conf.h 的 LV_ATTRIBUTE_LARGE_RAM_ARRAY）。
-  *  flush：lcd_blit() 设置 ILI9341 地址窗口后整块写入，CPU 直写 FSMC。
+  *  刷新流程：lcd_blit() 设置 ILI9341 地址窗口后整块写入，CPU 直写 FSMC。
   ******************************************************************************
   */
 #include "lv_port_disp.h"
@@ -26,6 +26,7 @@ static void disp_flush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *co
 {
     lcd_blit((uint16_t)area->x1, (uint16_t)area->y1,
              (uint16_t)area->x2, (uint16_t)area->y2, (const uint16_t *)color_p);
+    /* 这里使用同步写屏，函数返回时像素已搬完，可通知图形库复用这块绘制缓冲区。 */
     lv_disp_flush_ready(drv);
 }
 

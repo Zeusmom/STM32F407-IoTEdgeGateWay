@@ -1,3 +1,13 @@
+/**
+  ******************************************************************************
+  * @file    telemetry.c
+  * @brief   实时遥测和断网补传的发送调度
+  *
+  *  - 实时和补传各自等待发布确认，确认回调只记录结果，后续轮询再读写闪存。
+  *  - 实时帧发送失败时转存；补传帧保留在队首，确认成功后才移除。
+  *  - 升级试运行只认可当前连接的实时确认，补传成功不能替代它。
+  ******************************************************************************
+  */
 #include "telemetry.h"
 #include "runtime_config.h"
 #include "app_msg.h"
@@ -63,6 +73,7 @@ static void replay_step(uint32_t now, uint8_t online)
     char *json = packet + prefix_length - 1u;
     int length;
 
+    /* 只在补传收到确认后移除队首；失败或断线时保留记录，待下次重新发送。 */
     if (s_replay_state == TX_ACK)
     {
         if (offline_cache_pop() != 0) LOG_WARN("[CACHE] pop failed\r\n");
@@ -95,6 +106,7 @@ void telemetry_step(uint32_t now, uint8_t online)
     uint32_t interval = pdMS_TO_TICKS(runtime_config_interval_s() * 1000u);
     if (!online) s_live_acked = 0u;
 
+    /* 已提交但未确认的实时帧也要缓存，接收端可能收到重复记录。 */
     if (s_live_state == TX_FAILED || (s_live_state == TX_WAIT && !online))
     {
         cache_frame(s_live_json, s_live_length);
@@ -116,6 +128,7 @@ void telemetry_step(uint32_t now, uint8_t online)
     {
         sensor_msg_t message;
         char pending[APP_PACK_JSON_SIZE];
+        /* 前一帧仍等待确认时不能覆盖其副本，新帧使用临时缓冲区直接转存。 */
         char *output = (s_live_state == TX_WAIT) ? pending : s_live_json;
         s_last_sample_tick = now;
         if (app_sensor_fetch_latest(&message, &s_last_sensor_seq, NULL))

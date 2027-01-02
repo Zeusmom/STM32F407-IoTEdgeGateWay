@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Standalone TCP sender for the STM32 chunk1 OTA protocol."""
+# ******************************************************************************
+# * @file    ota_server.py
+# * @brief   向网关发送分块升级镜像
+# *
+# *  - 逐块发送帧头、数据和校验值，按设备应答推进已确认偏移。
+# *  - 连接中断后从已确认位置继续，拒绝错误的回执编号或偏移。
+# ******************************************************************************
+"""通过独立的 TCP 连接向 STM32 发送分块升级镜像。"""
 
 import argparse
 from ipaddress import IPv4Address
@@ -28,7 +35,7 @@ def recv_exact(conn: socket.socket, size: int) -> bytes:
 
 
 def transfer_connection(conn: socket.socket, data: bytes, offset: int) -> Iterator[int]:
-    """Yield each confirmed offset so a later disconnect cannot lose progress."""
+    """每确认一块就返回下一块的偏移，断线后可从最近一次确认的位置继续。"""
     for pos in range(offset, len(data), BLOCK_SIZE):
         seq = pos // BLOCK_SIZE
         block = data[pos:pos + BLOCK_SIZE]

@@ -1,3 +1,12 @@
+/**
+  ******************************************************************************
+  * @file    ota_journal.h
+  * @brief   升级元数据的双扇区读取与交替提交
+  *
+  *  - 按标识、头部校验和序号选出最新有效副本，下一次写入使用另一扇区。
+  *  - 擦除、写入和回读检查全部成功后才切换当前记录，保留上一份可用状态。
+  ******************************************************************************
+  */
 #ifndef OTA_JOURNAL_H
 #define OTA_JOURNAL_H
 
@@ -25,6 +34,7 @@ static int ota_load(ota_journal_t *j)
         meta_read(OTA_META_B_ADDR, (uint8_t *)&b, sizeof b)) return -1;
     memset(j, 0, sizeof *j);
     j->next_addr = OTA_META_A_ADDR;
+    /* 两份记录都有效时按序号差的符号判断先后，相邻序号跨过零仍可选出新副本。 */
     if (ota_valid(&a) && (!ota_valid(&b) || (int32_t)(a.seq - b.seq) >= 0))
     {
         j->current = a;

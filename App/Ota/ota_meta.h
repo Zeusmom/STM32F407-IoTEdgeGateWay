@@ -1,7 +1,10 @@
 /**
   ******************************************************************************
   * @file    ota_meta.h
-  * @brief   OTA 分区与元数据定义（应用与 Bootloader 共用）
+  * @brief   应用与引导程序共用的升级分区和持久化记录格式
+  *
+  *  - 外部闪存分别保存两份元数据、待安装镜像和回滚备份；片内应用区从 0x08010000 开始。
+  *  - 记录序号用于选择新副本，镜像校验、备份校验和记录头校验各自独立。
   ******************************************************************************
   */
 #ifndef OTA_META_H
@@ -21,7 +24,7 @@
 #define OTA_BACKUP_ADDR     0x00400000u
 #define OTA_BACKUP_MAX      OTA_APP_MAX
 
-#define OTA_META_MAGIC      0x4F544132u   /* OTA2: incompatible with 24-byte OTA1 */
+#define OTA_META_MAGIC      0x4F544132u   /* 第二版标识，与旧版 24 字节记录不兼容。 */
 
 typedef enum
 {

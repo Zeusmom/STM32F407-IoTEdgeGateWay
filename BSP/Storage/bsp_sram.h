@@ -23,7 +23,7 @@ extern "C" {
 #define SRAM_HALFWORDS   (SRAM_SIZE / 2u)      /* 512K 个 16bit 单元 */
 
 /* 上电自检：棋盘 + 地址敏感 3 轮全 1MB 写读比对。
- * 返回 0=PASS；1=FAIL，*fail_addr 为首个失配单元地址。 */
+ * 通过时返回 0，失败时返回 1；可通过 fail_addr 取得首个失配地址。 */
 uint8_t sram_selftest(uint32_t *fail_addr);
 
 #ifdef __cplusplus

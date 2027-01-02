@@ -1,3 +1,12 @@
+/**
+  ******************************************************************************
+  * @file    gui_page_alarm.c
+  * @brief   报警页面的通道切换、双滑块调节和静音操作
+  *
+  *  - 切换通道时同步量程及上下限，程序回填滑块期间暂时忽略数值变化事件。
+  *  - 越限与静音状态来自报警服务，界面只回显实际生效的阈值。
+  ******************************************************************************
+  */
 #include "gui_internal.h"
 #include "app_fixed.h"
 #include "alarm_service.h"
@@ -46,7 +55,7 @@ static lv_obj_t *slider_new(lv_obj_t *parent, lv_coord_t x, lv_coord_t y,
     return sl;
 }
 
-/* 阈值文字：MIN/MAX + 所选通道当前阈值 */
+/* 显示所选通道当前的下限与上限 */
 static void alarm_refresh_limits(void)
 {
     if (s_alarm_min_lbl == NULL)
@@ -166,6 +175,7 @@ static void alarm_slider_event(lv_event_t *e)
     int ch = s_ch_sel;
     int32_t v = lv_slider_get_value(sl);
 
+    /* 滑块越过另一端时服务会限制新值，用实际生效值把滑块移回允许的位置。 */
     int32_t applied = alarm_set_limit(ch, is_max, v);
     if (applied != v)
     {

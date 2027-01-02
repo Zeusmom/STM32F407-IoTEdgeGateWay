@@ -1,3 +1,13 @@
+/**
+  ******************************************************************************
+  * @file    boot_ota.c
+  * @brief   引导阶段的镜像校验、旧应用备份、安装与回滚
+  *
+  *  - 先验证暂存镜像并完整备份原应用，确认备份可读后才允许擦除应用区。
+  *  - 安装前将两个元数据副本依次写成试运行状态，未获确认再次启动时恢复备份。
+  *  - 新应用启动前开启独立看门狗，覆盖跳转后尚未建立任务监测的时段。
+  ******************************************************************************
+  */
 #include "boot_ota.h"
 #include "boot_flash.h"
 #include "boot_w25q.h"
@@ -24,6 +34,7 @@ static int verify(uint32_t base, uint32_t size, uint32_t expected)
             if (boot_flash_read(base + off, chunk, n)) return -1;
         }
         else if (boot_w25q_read(base + off, chunk, n)) return -1;
+        /* 即使镜像仍在外部闪存，复位入口也应指向安装后的片内应用区。 */
         if (!off)
         {
             memcpy(vector, chunk, sizeof vector);
@@ -38,6 +49,7 @@ static int verify(uint32_t base, uint32_t size, uint32_t expected)
     return (crc ^ 0xFFFFFFFFu) == expected ? 0 : -1;
 }
 
+/* 备份整个应用分区，恢复时不必依赖旧固件是否记录了准确的镜像长度。 */
 static int backup(ota_meta_t *m)
 {
     uint32_t crc = 0xFFFFFFFFu;
@@ -86,6 +98,7 @@ int boot_ota_try_update(void)
     ota_journal_t j;
     ota_meta_t *m = &j.current;
     if (ota_load(&j)) return 1;
+    /* 重新上电仍处于试运行状态说明尚未确认新镜像，优先恢复备份，避免反复启动故障版本。 */
     if (m->state == OTA_ST_TESTING) return rollback(&j);
     if (m->state != OTA_ST_READY) return 0;
 
@@ -96,11 +109,11 @@ int boot_ota_try_update(void)
         (void)ota_commit(&j, OTA_ST_ERROR);
         return 0;
     }
-    /* Replace both READY copies before erase. Any reset now restores the
-     * verified backup, even in the middle of programming or restoring. */
+    /* 擦除应用前将两份就绪记录都更新为试运行状态。此后即使在编程或恢复过程中
+     * 再次复位，引导程序也能根据试运行记录重新恢复已验证的备份。 */
     if (ota_commit(&j, OTA_ST_TESTING) || ota_commit(&j, OTA_ST_TESTING)) return 1;
     if (install(OTA_STAGE_ADDR, m->fw_size, m->fw_crc)) return rollback(&j);
-    /* Cover hangs before the new app can initialize its own watchdog. */
+    /* 提前开启看门狗，防止新应用在执行自身的看门狗初始化前卡住。 */
     IWDG->KR = 0xCCCCu;
     IWDG->KR = 0x5555u;
     IWDG->PR = 4u;

@@ -20,8 +20,8 @@ static void indev_read(lv_indev_drv_t *drv, lv_indev_data_t *data)
     (void)drv;
 
     /* 必须用 touch_read（含校准映射，输出屏幕像素坐标）；
-     * touch_read_fast 是 ADC 原始值（700~3000），直接喂给 LVGL 会永远
-     * 超出屏幕范围导致点击不命中——本 bug 曾致 PING 按钮完全无反应 */
+     * touch_read_fast 返回未经映射的原始值，不能直接当作像素使用，
+     * 否则坐标可能落在屏幕范围之外，无法命中控件。 */
     if (touch_read(&x, &y) == 0)
     {
         data->point.x = x;
@@ -32,8 +32,8 @@ static void indev_read(lv_indev_drv_t *drv, lv_indev_data_t *data)
     }
     else
     {
-        /* 释放去抖：连续 3 次采样失败才算松开，按压中的瞬时采样失败
-         * 不再打断 press 状态（LVGL clicked 需要完整 press→release） */
+        /* 松手消抖：前三次采样失败保持原状态，第四次连续失败才报告松开，
+         * 避免短暂的采样波动打断一次完整点击。 */
         if (s_release_cnt < 3u)
         {
             s_release_cnt++;

@@ -1,3 +1,12 @@
+/**
+  ******************************************************************************
+  * @file    gui_page_system.c
+  * @brief   系统页的固件信息、运行时间、缓存和升级状态
+  *
+  *  - 运行时间由调度节拍换算，无需等待网络授时；缓存栏依次显示待传和丢弃数。
+  *  - 校准按钮只触发传入的确认回调，确认框由公共界面模块管理。
+  ******************************************************************************
+  */
 #include "gui_internal.h"
 #include "app_config.h"
 #include "app_offline.h"
@@ -45,6 +54,7 @@ void gui_page_system_update(uint32_t pending)
                    (unsigned long)(sec % 60u));
     lv_label_set_text(s_sys_up, buf);
 
+    /* 第一项是当前积压量，第二项是缓存满时累计丢弃的新报文数。 */
     uint32_t dropped = offline_cache_dropped();
     (void)snprintf(buf, sizeof(buf), "%lu / %lu",
                    (unsigned long)pending, (unsigned long)dropped);

@@ -1,3 +1,13 @@
+/**
+  ******************************************************************************
+  * @file    app_sensor_task.c
+  * @brief   按固定节拍采集传感器并发布整帧快照
+  *
+  *  - 发起温湿度转换后读取其他通道，各设备分别记录有效性和失败次数。
+  *  - 总线配置操作占用本轮外接采样时段，避免改址和普通轮询交错。
+  *  - 目标周期为五百毫秒，超期后重新起算，避免连续补采。
+  ******************************************************************************
+  */
 #include "app_tasks.h"
 #include "app_health.h"
 #include "app_probe.h"
@@ -27,6 +37,9 @@ static void sample(sensor_msg_t *msg)
 #include "bsp_i2c_scan.h"
 #if SENSOR_EN_RS485
 #include "bsp_rs485.h"
+#include "command.h"
+
+#include "rs485_poll.h"
 #endif
 
 typedef struct
@@ -91,15 +104,15 @@ static void sample(sensor_msg_t *msg)
         record_result(&s_bmp, msg->press_valid);
     }
 #if SENSOR_EN_RS485
-    for (unsigned attempt = 0; attempt <= RS485_RETRY; ++attempt)
-    {
-        if (rs485_read_th(RS485_ADDR, &msg->rs_temp_x10, &msg->rs_humi_x10,
-                          RS485_TIMEOUT_MS) == 0)
-        {
-            msg->rs_valid = 1u;
-            break;
-        }
+    /* 配置和轮询共用同一个收发缓冲区。本拍执行配置后，只发布已有统计，外接读数标为无效。 */
+    rs_action_t action;
+    int setup = command_rs_take(&action);
+    if (setup) {
+        const char *status = rs485_light_setup(action == RS_VERIFY, action == RS_WRITE);
+        LOG_INFO("[485] setup: %s\r\n", status);
+        command_rs_finish(status);
     }
+    rs485_poll(msg, setup);
 #endif
     if (triggered)
     {
@@ -121,9 +134,6 @@ void vSensorTask(void *argument)
     probe_sensor(&s_bh);
     probe_sensor(&s_aht);
     probe_sensor(&s_bmp);
-#if SENSOR_EN_RS485
-    (void)rs485_init(RS485_BAUD);
-#endif
     vTaskDelay(pdMS_TO_TICKS(180u));
 #endif
     app_selftest_run();
@@ -132,6 +142,7 @@ void vSensorTask(void *argument)
     TickType_t wake = xTaskGetTickCount();
     for (;;)
     {
+        /* 每轮从零初始化快照，读取失败时不会沿用上一轮的有效标志或测量值。 */
         sensor_msg_t msg = { .seq = ++seq, .tick_ms = xTaskGetTickCount() };
         sample(&msg);
         alarm_update(&msg);

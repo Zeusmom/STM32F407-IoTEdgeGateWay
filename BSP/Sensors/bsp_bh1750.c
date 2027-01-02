@@ -52,6 +52,7 @@ int bh1750_read(uint16_t *lux)
     }
 
     raw = ((uint32_t)buf[0] << 8) | (uint32_t)buf[1];
+    /* 先乘后除保留整数部分的精度，结果以整勒克斯返回。 */
     val = (raw * 10u) / 12u;          /* raw / 1.2，整数运算 */
     if (val > 65535u)
     {

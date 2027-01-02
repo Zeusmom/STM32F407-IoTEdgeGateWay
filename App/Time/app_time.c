@@ -4,8 +4,8 @@
   * @brief   RTC 走时 + NTP 授时落盘实现
   *
   *  - utc_sec -> 年月日时分秒用 civil_from_days 算法（纯整数，无浮点）
-  *  - 授时标志写 RTC 备份寄存器 DR1：MCU 复位保留、掉电自动丢失，
-  *    无需额外 RAM/EEPROM 状态（CubeMX 不可勾 Reset Backup Domain）
+  *  - 授时标志写 RTC 备份寄存器 DR1：系统复位保留，备份域失电或复位时丢失，
+  *    无需额外 RAM/EEPROM 状态（生成配置时应保留备份域）
   *  - HAL_RTC_GetTime 后必须跟 GetDate（释放影子寄存器，官方勘误要求）
   ******************************************************************************
   */
@@ -35,6 +35,7 @@ static void epoch_to_utc(uint32_t epoch, app_time_t *t)
     t->min  = (uint8_t)((secs / 60u) % 60u);
     t->sec  = (uint8_t)(secs % 60u);
 
+    /* 将一月和二月归到上一计算年的末尾，闰日就位于年末，便于按四百年周期拆分日期。 */
     days += 719468u;                       /* 1970-01-01 的纪元偏移 */
     era  = days / 146097u;
     doe  = days - era * 146097u;           /* [0, 146096] */

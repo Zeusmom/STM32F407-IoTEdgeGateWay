@@ -1,4 +1,12 @@
-/* There is deliberately no blocking delay or nested lwIP pump in this harness. */
+/**
+  ******************************************************************************
+  * @file    test_sntp.c
+  * @brief   非阻塞网络授时及资源释放的主机测试
+  *
+  *  - 通过可控节拍和模拟应答覆盖超时、服务器切换、断链和计数回绕。
+  *  - 分别统计收发缓冲区和连接控制块，检查成功与失败路径能否释放资源。
+  ******************************************************************************
+  */
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -65,7 +73,7 @@ static void reply(int source, int port, int len, uint8_t flags, uint8_t stratum)
 }
 int main(void)
 {
-    tick = UINT32_MAX - 59999u; /* First 60 s deadline wraps exactly to zero. */
+    tick = UINT32_MAX - 59999u; /* 让首个六十秒截止时刻恰好回绕到零。 */
     for (mode = SUCCESS; mode <= NO_PCB; ++mode)
     {
         for (int i = 0; i < 1000; ++i)

@@ -1,3 +1,13 @@
+/**
+  ******************************************************************************
+  * @file    app_gui_task.c
+  * @brief   驱动触摸界面并向其他任务提供图形库内存快照
+  *
+  *  - 等存储自检完成后初始化显示和触摸，按通道变化刷新读数及有效状态。
+  *  - 界面任务独占控件和堆遍历；定时器中断只递增图形库时基。
+  *  - 校准等待期间通过进度回调签到，避免把正常等待误判为任务停滞。
+  ******************************************************************************
+  */
 #include "app_gui_task.h"
 #include "app_tasks.h"
 #include "app_health.h"
@@ -41,6 +51,7 @@ static void monitor_memory(void)
     s_mem_request = 0u;
     taskEXIT_CRITICAL();
     TickType_t now = xTaskGetTickCount();
+    /* 平时每五秒更新一次统计；收到显式请求时跳过节流，并在采样后输出详细日志。 */
     if (!requested && s_total && now - s_mem_tick < pdMS_TO_TICKS(5000u)) return;
 
     lv_mem_monitor_t mon;
@@ -73,6 +84,8 @@ static void refresh_sensors(void)
     if (msg.rs_valid != last.rs_valid || msg.rs_temp_x10 != last.rs_temp_x10 ||
         msg.rs_humi_x10 != last.rs_humi_x10)
         gui_home_update_rs485(msg.rs_temp_x10, msg.rs_humi_x10, msg.rs_valid);
+    if (msg.rs_lux_valid != last.rs_lux_valid || msg.rs_mlux != last.rs_mlux)
+        gui_home_update_rs_light(msg.rs_mlux, msg.rs_lux_valid);
     last = msg;
 }
 

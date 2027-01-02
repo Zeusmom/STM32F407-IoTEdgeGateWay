@@ -35,7 +35,7 @@
 
 static void tp_delay(void)
 {
-    /* 数百 kHz 软件时钟：HAL 调用开销 + 短空转，对 XPT2046（max 2.5MHz）足够 */
+    /* 数百 kHz 软件时钟：HAL 调用开销 + 短空转，对 XPT2046（最高 2.5MHz）足够 */
     for (volatile int i = 0; i < 6; i++)
     {
         __NOP();
@@ -107,7 +107,7 @@ uint8_t touch_read_fast(int16_t *adx, int16_t *ady)
     uint16_t x = tp_read_channel(0x90u);
     uint16_t y = tp_read_channel(0xD0u);
 
-    /* 裸机 T2 已验证 dummy=0 可读，不再丢弃转换或读取上一帧。 */
+    /* 裸机验证表明无需空读，可直接使用这一对转换结果。 */
     if (!tp_contact_valid(x, y))
     {
         return 1;
@@ -169,13 +169,13 @@ uint8_t touch_read_raw(int16_t *adx, int16_t *ady)
 /* magic 混入显示方向：MADCTL 改动后旧参数自动失效，开机自动重校准，
  * 无需按键触发 */
 #define CAL_MAGIC       (CAL_MAGIC_BASE ^ (uint32_t)LCD_MADCTL_LANDSCAPE)
-#define CAL_SIZE        (4u + 6u * 4u + 2u)   /* magic + 6*float + crc16 = 30B */
+#define CAL_SIZE        (4u + 6u * 4u + 2u)   /* 标识、六个浮点系数和校验值，共 30 字节 */
 
 typedef struct
 {
     uint32_t magic;
-    float    ax, bx, cx;       /* x_screen = ax*adx + bx*ady + cx */
-    float    ay, by, cy;       /* y_screen = ay*adx + by*ady + cy */
+    float    ax, bx, cx;       /* 横坐标：x_screen = ax*adx + bx*ady + cx */
+    float    ay, by, cy;       /* 纵坐标：y_screen = ay*adx + by*ady + cy */
     uint16_t crc;
 } touch_calib_t;
 
@@ -246,7 +246,7 @@ static uint8_t cal_load(void)
     return 0;
 }
 
-/* ------------------------ 五点最小二乘校准 ------------------------------- */
+/* ------------------------ 四点最小二乘校准 ------------------------------- */
 /* 3x3 正规方程高斯消元，eps 防奇异 */
 static int cal_solve3(float m[3][4], float v[3])
 {

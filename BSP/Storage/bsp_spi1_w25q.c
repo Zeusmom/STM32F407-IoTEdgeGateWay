@@ -3,8 +3,8 @@
   * @file    bsp_spi1_w25q.c
   * @brief   W25Q128 SPI Flash 驱动实现
   *
-  *  调用约束：任务上下文使用（擦除/编程忙等待最长 ~400ms/4KB 扇区）。
-  *  后续多任务共享时需在 App 层加 mutex_flash（规划文档 F0/任务划分已预留）。
+  *  调用约束：任务上下文使用（页编程等待上限 50 毫秒，扇区擦除等待上限 500 毫秒）。
+  *  对外读写接口在驱动层取得互斥锁，内部不加锁的函数只供持锁路径调用。
   ******************************************************************************
   */
 #include "bsp_spi1_w25q.h"
@@ -113,7 +113,7 @@ uint8_t w25_init(void)
         s_w25_lock = xSemaphoreCreateMutex();
         configASSERT(s_w25_lock != NULL);
     }
-    /* MX_GPIO_Init 中 PG8 默认电平为低（选中）——上电第一时间释放 */
+    /* 初始化时主动拉高 PG8，确保首次访问前片选处于释放状态。 */
     W25_CS_HIGH();
     return W25_OK;
 }
@@ -155,6 +155,7 @@ static uint8_t w25_read_nolock(uint32_t addr, uint8_t *buf, uint32_t len)
     return ret;
 }
 
+/* 同一次跨页写入在外层持锁，每到新页都要重新写使能并等待该页编程完成。 */
 static uint8_t w25_write_nolock(uint32_t addr, const uint8_t *buf, uint32_t len)
 {
     if (buf == NULL || len == 0 || (addr + len) > W25_TOTAL_SIZE)
@@ -171,7 +172,7 @@ static uint8_t w25_write_nolock(uint32_t addr, const uint8_t *buf, uint32_t len)
             chunk = len;
         }
 
-        /* Write Enable */
+        /* 每一页编程前都要重新使能写入 */
         uint8_t cmd = W25_CMD_WRITE_ENABLE;
         W25_CS_LOW();
         if (w25_spi_tx(&cmd, 1) != W25_OK)
@@ -181,7 +182,7 @@ static uint8_t w25_write_nolock(uint32_t addr, const uint8_t *buf, uint32_t len)
         }
         W25_CS_HIGH();
 
-        /* Page Program */
+        /* 发送页编程指令、起始地址和本页数据 */
         W25_CS_LOW();
         if (w25_send_addr_cmd(W25_CMD_PAGE_PROGRAM, addr) != W25_OK)
         {

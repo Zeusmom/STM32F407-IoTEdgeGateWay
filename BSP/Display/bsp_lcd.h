@@ -21,11 +21,11 @@ extern "C" {
 #define LCD_HEIGHT      240u
 
 /* MADCTL(0x36) 横屏方向：面板原生 240x320 竖屏，必须 MV=1 交换成 320x240。
- * BGR=1（若实测 RED/BLUE 互换，把 bit3 清 0 改为 0x20）。
+ * BGR=1（若红蓝互换，仅清除第 3 位；当前 0x68 对应 0x60）。
  * 置 MX=1 修正横屏左右镜像。
  * 若画面上下/左右仍不对，按 FPC 朝向换以下候选（均为 MV=1, BGR=1）：
  *   0x68 = 左右镜像修正(MX=1, 当前值)
- *   0x28 = 无镜像      0x88 = 上下翻转(MY=1)   0xE8 = 旋转180度(MY=1,MX=1)
+ *   0x28 = 无镜像      0xA8 = 上下翻转(MY=1)   0xE8 = 旋转180度(MY=1,MX=1)
  */
 #define LCD_MADCTL_LANDSCAPE  0x68u
 

@@ -1,3 +1,12 @@
+/**
+  ******************************************************************************
+  * @file    app_key_task.c
+  * @brief   按键事件分发、蜂鸣器定时更新和运行心跳
+  *
+  *  - 按键 0 切换指示灯，按键 1、2 翻页，按键 3 优先处理报警静音。
+  *  - 约每十毫秒扫描一次，即使没有按键事件也要推进蜂鸣器计时并签到。
+  ******************************************************************************
+  */
 #include "app_tasks.h"
 #include "app_config.h"
 #include "app_health.h"
@@ -29,6 +38,7 @@ void vKeyTask(void *argument)
                 break;
             default: break;
         }
+        /* 蜂鸣器的短鸣和间歇报警依赖周期调用，即使所有按键都已松开也要继续计时。 */
         device_control_step();
         probe_inc(PROBE_KEY);
         app_health_beat(APP_HEALTH_KEY);

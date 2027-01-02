@@ -2,7 +2,11 @@
 /**
   ******************************************************************************
   * @file    stm32f4xx_it.c
-  * @brief   Interrupt Service Routines.
+  * @brief   网关的中断转发和硬件故障现场记录
+  *
+  *  - 内核异常转发到 FreeRTOS 移植层，定时器与串口中断交给对应外设处理。
+  *  - 严重故障时从异常栈帧提取返回地址和程序计数器，使用轮询串口输出。
+  *  - 以太网中断入口由工程手工维护，重新生成后须核对其是否保留。
   ******************************************************************************
   * @attention
   *
@@ -63,6 +67,7 @@ void fault_dump(uint32_t *stack, uint32_t exc_lr);
 /* External variables --------------------------------------------------------*/
 extern TIM_HandleTypeDef htim7;
 extern UART_HandleTypeDef huart1;
+extern UART_HandleTypeDef huart6;
 extern TIM_HandleTypeDef htim6;
 
 /* USER CODE BEGIN EV */
@@ -255,6 +260,20 @@ void TIM7_IRQHandler(void)
   /* USER CODE BEGIN TIM7_IRQn 1 */
 
   /* USER CODE END TIM7_IRQn 1 */
+}
+
+/**
+  * @brief This function handles USART6 global interrupt.
+  */
+void USART6_IRQHandler(void)
+{
+  /* USER CODE BEGIN USART6_IRQn 0 */
+
+  /* USER CODE END USART6_IRQn 0 */
+  HAL_UART_IRQHandler(&huart6);
+  /* USER CODE BEGIN USART6_IRQn 1 */
+
+  /* USER CODE END USART6_IRQn 1 */
 }
 
 /* USER CODE BEGIN 1 */

@@ -1,4 +1,13 @@
-/* gcc -O2 -Itests/ota -IBootloader -IApp/Ota tests/ota/test_boot.c App/Ota/ota_crc32.c -o test_boot */
+/**
+  ******************************************************************************
+  * @file    test_boot.c
+  * @brief   在主机内存中模拟引导程序安装和回滚
+  *
+  *  - 分别模拟片内应用区和外部闪存，用旧镜像比对恢复结果。
+  *  - 覆盖正常确认、坏镜像、确认写入中断以及搬运或恢复时再次复位。
+  ******************************************************************************
+  */
+/* 主机编译示例：gcc -O2 -Itests/ota -IBootloader -IApp/Ota tests/ota/test_boot.c App/Ota/ota_crc32.c -o test_boot */
 #include <assert.h>
 #include <setjmp.h>
 #include <stdio.h>
@@ -86,7 +95,7 @@ int main(void)
     setup();
     assert(!boot_ota_try_update());
     assert(!ota_load(&j));
-    memset(nor + j.next_addr, 255, 4096); /* torn confirmation */
+    memset(nor + j.next_addr, 255, 4096); /* 模拟确认记录写入中断 */
     assert(!boot_ota_try_update() && !memcmp(flash, old, sizeof old));
     expect(OTA_ST_ROLLED_BACK);
     setup();

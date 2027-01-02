@@ -1,3 +1,12 @@
+/**
+  ******************************************************************************
+  * @file    app_health.c
+  * @brief   按任务最近一次签到时间检测运行停滞
+  *
+  *  - 首次签到前预留十五秒启动时间，正常运行后连续三秒没有进展即置位。
+  *  - 检查时统一读取当前节拍，用无符号差值处理计数器回绕。
+  ******************************************************************************
+  */
 #include "app_health.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -23,7 +32,7 @@ uint32_t app_health_stalled(void)
     TickType_t now = xTaskGetTickCount();
     for (unsigned i = 0; i < APP_HEALTH_COUNT; ++i)
     {
-        /* 启动自检最多需数秒；无符号差值可覆盖系统节拍回绕。 */
+        /* 首次签到前以系统启动为起点，签到后改为从该任务最近一次完成工作时计算。 */
         TickType_t limit = s_heartbeat[i].started ? pdMS_TO_TICKS(3000u)
                                                   : pdMS_TO_TICKS(15000u);
         if (now - s_heartbeat[i].last >= limit) mask |= 1u << i;

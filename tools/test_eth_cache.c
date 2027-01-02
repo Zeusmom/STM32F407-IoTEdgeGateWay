@@ -1,4 +1,12 @@
-/* 模拟网络、引脚、时间和存储，验证命令与遥测。 */
+/**
+  ******************************************************************************
+  * @file    test_eth_cache.c
+  * @brief   网络会话、遥测、断网缓存与下行命令的联合测试
+  *
+  *  - 模拟网络回调、时钟和存储，分别控制实时与补传报文的确认顺序。
+  *  - 覆盖连接失败、断电重扫、改址授权、配置恢复和新固件确认条件。
+  ******************************************************************************
+  */
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -116,7 +124,7 @@ static mqtt_incoming_data_cb_t data_cb;
 static mqtt_request_cb_t sub_cb;
 static void *sub_arg;
 static err_t connect_error, sub_error, publish_error;
-static char ack[256], diag[1024];
+static char ack[256], diag[1536];
 typedef struct {
     char json[300];
     mqtt_request_cb_t done;
@@ -152,7 +160,7 @@ err_t mqtt_client_connect(mqtt_client_t *c, const ip_addr_t *ip, u16_t port,
 }
 void mqtt_disconnect(mqtt_client_t *c)
 {
-    live.done = replay.done = NULL; /* lwIP drops requests without callbacks. */
+    live.done = replay.done = NULL; /* 模拟断线时协议栈直接丢弃挂起的请求，不调用完成回调。 */
     connected_cb(c, NULL, MQTT_CONNECT_DISCONNECTED);
 }
 void mqtt_set_inpub_callback(mqtt_client_t *c, mqtt_incoming_publish_cb_t start,
@@ -248,7 +256,7 @@ static void test_cache(void)
     assert(!strcmp(eth_mqtt_last_disconnect(), "phy") && offline_cache_count() == 1);
     tick = 3000;
     telemetry_step(tick, 0);
-    offline_cache_init(); /* Startup scan leaves a hole at the end of the sector. */
+    offline_cache_init(); /* 重启扫描后，原扇区末尾会留下未使用的槽位。 */
     tick = 4000;
     telemetry_step(tick, 0);
     assert(offline_cache_count() == 3);
@@ -269,7 +277,7 @@ static void test_cache(void)
     }
     telemetry_step(tick, 1);
     offline_cache_init();
-    assert(!telemetry_live_acked()); /* Only replay PUBACKs in this session. */
+    assert(!telemetry_live_acked()); /* 本次连接只收到了补传确认，实时确认标志应保持清零。 */
     assert(!offline_cache_count());
     publish_error = ERR_MEM;
     tick = 5000;
@@ -310,7 +318,7 @@ static void test_cache(void)
     tick += 25000;
     eth_mqtt_step(1, telemetry_has_timed_out(tick));
     telemetry_step(tick, 0);
-    assert(offline_cache_count() == 4); /* Unacknowledged head still present. */
+    assert(offline_cache_count() == 4); /* 队首未获确认，断线后仍应保留。 */
     puts("PASS: live/replay PUBACK, sensor isolation, restart, FIFO and full ring");
 }
 static void retry_after(uint32_t ms)
@@ -409,6 +417,31 @@ static void test_commands(void)
     assert(beep && strstr(ack, "rejected") && strstr(ack, "\"beep\":1"));
     alarm_update(&(sensor_msg_t){0});
     assert(!beep);
+    const char *write_addr = "{\"cmd_id\":32,\"cmd\":\"rs485_set_addr\",\"old_addr\":1,"
+                             "\"new_addr\":2,\"isolated\":true,\"val\":31}";
+    rs_action_t action;
+    receive(write_addr);
+    command_step(1);
+    assert(!command_rs_take(&action) && strstr(ack, "rejected"));
+    receive("{\"cmd_id\":31,\"cmd\":\"rs485_probe\"}");
+    command_step(1);
+    assert(command_rs_take(&action) && action == RS_PROBE);
+    command_rs_finish("probe_ok");
+    command_step(1);
+    assert(strstr(ack, "probe_ok"));
+    receive(write_addr);
+    command_step(1);
+    assert(command_rs_take(&action) && action == RS_WRITE);
+    command_rs_finish("power_cycle");
+    command_step(1);
+    assert(strstr(ack, "power_cycle") && strstr(ack, "\"cmd_id\":32"));
+    receive(write_addr);
+    command_step(1);
+    assert(!command_rs_take(&action) && strstr(ack, "rejected"));
+    receive("{\"cmd_id\":33,\"cmd\":\"rs485_verify\"}");
+    command_step(1);
+    command_step(0);
+    assert(!command_rs_take(&action));
     receive("{\"cmd_id\":21,\"cmd\":\"ota\",\"host\":\"192.168.10.1\",\"port\":9000,"
             "\"size\":445000,\"crc\":\"0xFEDCBA98\"}");
     command_step(1);
@@ -434,12 +467,13 @@ static void test_config(void)
     runtime_config_set_interval_s(1);
     eeprom[2] = 1;
     runtime_config_init();
-    assert(runtime_config_interval_s() == 1); /* Bad checksum. */
+    assert(runtime_config_interval_s() == 1); /* 校验和错误，保留当前周期。 */
     ++eeprom[7];
     runtime_config_init();
-    assert(runtime_config_interval_s() == 5); /* Old profile byte is ignored. */
+    assert(runtime_config_interval_s() == 5); /* 忽略旧记录的档位字节，仍应读取其中的周期。 */
     puts("PASS: v0.14 EEPROM record, checksum and paced retry");
 }
+/* 逐项改变确认条件，区分实时上报已确认、只有补传成功以及采样过期的情况。 */
 static void test_diag(void)
 {
     trial = 1;
@@ -460,6 +494,7 @@ static void test_diag(void)
     network_diag_step(tick, 1, 0);
     assert(strstr(diag, "\"sync_ok\":-1") && strstr(diag, "\"sync_age_s\":-1"));
     assert(strstr(diag, "\"cloud\":717") && confirmed == 1);
+    assert(strstr(diag, "\"rs_th\":{\"addr\":1,") && strstr(diag, "\"rs_light\":{\"addr\":2,"));
     tick += 1000;
     network_diag_step(tick, 1, 1);
     assert(confirmed == 1);
@@ -471,6 +506,7 @@ static void test_diag(void)
     stale = 1;
     network_diag_step(tick, 1, -1);
     assert(strstr(diag, "\"sync_ok\":0") && strstr(diag, "\"aht20\":-1") && confirmed == 2);
+    assert(!strstr(diag, "\"rs_th\""));
     stale = 0;
     tick += 10000;
     invalid = 1;
@@ -493,9 +529,15 @@ static void test_fixed(void)
     assert(app_pack_sensor_json(&msg, json, sizeof(json)) > 0);
     assert(strstr(json, "\"temp\":\"-0.5\"") && strstr(json, "\"temp_ext\":\"-2.3\""));
     assert(strstr(json, "\"humi\":\"100.0\"") && strstr(json, "\"humi_ext\":\"0.7\""));
+    assert(strstr(json, "\"lux_ext\":\"null\""));
+    msg.rs_lux_valid = 1;
+    msg.rs_mlux = 200000000u;
+    msg.lux_valid = 1;
+    msg.lux = 123;
     msg.temp_x10 = INT16_MIN;
     assert(app_pack_sensor_json(&msg, json, sizeof(json)) > 0);
     assert(strstr(json, "\"temp\":\"-3276.8\""));
+    assert(strstr(json, "\"lux_ext\":\"200000.000\"") && strstr(json, "\"lux\":\"123\""));
     puts("PASS: fixed-point sensor JSON");
 }
 

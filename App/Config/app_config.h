@@ -1,10 +1,20 @@
+/**
+  ******************************************************************************
+  * @file    app_config.h
+  * @brief   固件版本、以太网参数和传感器编译选项
+  *
+  *  - 本机地址、网关、授时服务器和上报周期范围在此集中定义。
+  *  - 外接温湿度与光照设备共用 USART6，两个从站地址必须不同。
+  *  - 服务器账号由本地配置提供，示例文件仅用于说明所需字段。
+  ******************************************************************************
+  */
 #ifndef APP_CONFIG_H
 #define APP_CONFIG_H
 
 /* 以太网直连 RK3568，B1 拨到开以接通 RMII 参考时钟。 */
 #include "app_secrets.h"
 
-#define APP_FW_VERSION "v0.17"
+#define APP_FW_VERSION "v0.21"
 
 /* 仿真构建可通过编译参数切换，默认采集真实传感器。 */
 #ifndef SENSOR_SIMULATE
@@ -32,11 +42,14 @@
 #define NTP_IP_2  "203.107.6.88"
 #define NTP_IP_3  "120.25.115.20"
 
-/* PA2 用于以太网管理接口，关闭板载串口 2 的收发器。 */
-#define SENSOR_EN_RS485   0
-#define RS485_ADDR        1u
-#define RS485_BAUD        9600u
-#define RS485_TIMEOUT_MS  200u
-#define RS485_RETRY       1u
+/* USART6 9600 8N1；B-RS-L30 须单独改址后再与 KTH2-R 并联。 */
+#define SENSOR_EN_RS485   1
+#define RS485_TH_ADDR     1u
+#define RS485_LUX_ADDR    2u
+#define RS485_TIMEOUT_MS  150u
+#if RS485_TH_ADDR == RS485_LUX_ADDR || RS485_TH_ADDR < 1 || RS485_TH_ADDR > 254 || \
+    RS485_LUX_ADDR < 1 || RS485_LUX_ADDR > 254
+#error "RS485 sensors require distinct addresses in 1..254"
+#endif
 
 #endif /* APP_CONFIG_H */

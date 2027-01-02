@@ -1,9 +1,9 @@
 /* USER CODE BEGIN Header */
 /**
   ******************************************************************************
-  * File Name          : ethernetif.c
-  * Description        : This file provides code for the configuration
-  *                      of the ethernetif.c MiddleWare.
+  * @file    ethernetif.c
+  * @brief   以太网硬件收发与 lwIP 网络接口之间的适配
+  *          先初始化接收缓冲池再分配描述符；缓冲区由协议栈释放后复用。
   ******************************************************************************
   * @attention
   *
@@ -105,7 +105,7 @@ ETH_DMADescTypeDef  DMATxDscrTab[ETH_TX_DESC_CNT]; /* Ethernet Tx DMA Descriptor
 /* Global Ethernet handle */
 ETH_HandleTypeDef heth;
 
-/* ==== 链路诊断计数（app_cloud.c 里每秒打印一次，用来区分
+/* ==== 链路诊断计数（网络任务记录发送异常，诊断模块汇总上报，用来区分
  *      "MCU 没发包" / "发了但没收到" / "中断没进" 三种情况） ==== */
 volatile uint32_t g_eth_tx_ok   = 0u;
 volatile uint32_t g_eth_tx_err  = 0u;

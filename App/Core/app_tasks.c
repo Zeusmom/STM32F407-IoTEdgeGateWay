@@ -1,3 +1,12 @@
+/**
+  ******************************************************************************
+  * @file    app_tasks.c
+  * @brief   创建网关任务并汇总内存诊断信息
+  *
+  *  - 先恢复配置、安装 JSON 内存钩子并启动日志，再按任务表创建业务任务。
+  *  - 保存任务句柄用于查询栈余量；图形库的堆数据取自界面任务维护的快照。
+  ******************************************************************************
+  */
 #include "app_tasks.h"
 #include "app_gui_task.h"
 #include "app_probe.h"
@@ -65,6 +74,7 @@ void app_tasks_create(void)
     app_pack_init();         /* 所有任务创建前注册 cJSON 的 FreeRTOS 堆钩子 */
     log_start();
 
+    /* 任务表和句柄数组用同一个下标，后续诊断按此对应关系输出任务名和剩余栈字数。 */
     for (uint32_t i = 0; i < sizeof(s_task_table) / sizeof(s_task_table[0]); i++)
     {
         BaseType_t r = xTaskCreate(s_task_table[i].fn, s_task_table[i].name,

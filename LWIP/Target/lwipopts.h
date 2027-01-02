@@ -1,9 +1,11 @@
 /* USER CODE BEGIN Header */
 /**
   ******************************************************************************
-  * File Name          : Target/lwipopts.h
-  * Description        : This file overrides LwIP stack default configuration
-  *                      done in opt.h file.
+  * @file    lwipopts.h
+  * @brief   网关以太网协议栈的资源与功能配置
+  *
+  *  - 网络任务轮询原始接口，连接控制块、定时器和报文缓冲区共享有限的片内内存。
+  *  - 消息发送环形缓冲区需容纳诊断和属性报文，容量必须为二的整数次幂。
   ******************************************************************************
   * @attention
   *
@@ -113,9 +115,9 @@
 /* 下行缓冲：默认 128 装不下「topic 13B + 115B 自身回显报文」，
  * 会触发 mqtt.c:683 的 msg_idx 断言并把载荷截断，这里放大到 256 */
 #define MQTT_VAR_HEADER_BUFFER_LEN 256
-#define MQTT_OUTPUT_RINGBUF_SIZE 1024 /* edge/diag + 实时帧；必须为 2 的幂 */
-/* 定时器池：默认 3 个，MQTT pcb + MQTT 周期定时器 + OTA 临时 pcb 建链那刻会占满，
- * 启动时打出 "MEMP_SYS_TIMEOUT is empty" 断言，放大到 8 */
+#define MQTT_OUTPUT_RINGBUF_SIZE 2048 /* edge/diag + 实时帧；必须为 2 的幂 */
+/* 定时器池：消息会话、周期定时器和升级连接会同时占用定时器资源，
+ * 启动时打出 "MEMP_SYS_TIMEOUT is empty" 断言，当前配置为 12 个 */
 #define MEMP_NUM_SYS_TIMEOUT 12
 /* USER CODE END 1 */
 

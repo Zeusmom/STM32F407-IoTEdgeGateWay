@@ -1,3 +1,13 @@
+/**
+  ******************************************************************************
+  * @file    app_ota_transport.c
+  * @brief   通过 TCP 接收分块固件并写入外部闪存暂存区
+  *
+  *  - 接收回调将字节放入环形缓冲区，读取端按帧头、数据和校验值重新组帧。
+  *  - 按序校验、写入并回读，每块最多 4096 字节；重复块只补发回执。
+  *  - 最后一块由升级模块在整包校验和元数据提交成功后确认。
+  ******************************************************************************
+  */
 #include "app_ota_transport.h"
 #include "ota_meta.h"
 #include "ota_crc32.h"
@@ -196,6 +206,7 @@ static int ota_eth_read(uint8_t *buf, int cap)
     return n;
 }
 
+/* 同一帧的帧头、数据和校验尾部共用起始时刻，避免每收到一小段就重新计时。 */
 static int ota_eth_read_exact(uint8_t *buf, uint32_t len, uint32_t start)
 {
     uint32_t done = 0u;
@@ -256,6 +267,7 @@ static int ota_eth_download_chunked(uint32_t *out_crc, ota_transport_progress_fn
         memcpy(&frame_seq, header + 4u, 4u);
         memcpy(&offset, header + 8u, 4u);
         memcpy(&len, header + 12u, 2u);
+        /* 序号、偏移和实际剩余长度必须相互吻合，只有最后一块允许短于固定块长。 */
         if (magic != OTA_FRAME_MAGIC || header[14] || header[15] ||
             offset >= t_req.size || offset % OTA_CHUNK_SIZE ||
             frame_seq != offset / OTA_CHUNK_SIZE ||
@@ -270,6 +282,7 @@ static int ota_eth_download_chunked(uint32_t *out_crc, ota_transport_progress_fn
         if (!rc) rc = ota_eth_read_exact(trailer, sizeof trailer, start);
         if (rc) goto reconnect;
 
+        /* 分块校验覆盖帧头和数据；整包校验只累计已写入且回读一致的固件数据。 */
         uint32_t running = ota_crc32_update(0xFFFFFFFFu, header, sizeof header);
         running = ota_crc32_update(running, s_rx_buf, len) ^ 0xFFFFFFFFu;
         memcpy(&expected_crc, trailer, 4u);
@@ -279,6 +292,7 @@ static int ota_eth_download_chunked(uint32_t *out_crc, ota_transport_progress_fn
             if (ota_eth_send_ack(frame_seq, got, 3u) || ++bad_frames > 2u) return -1;
             continue;
         }
+        /* 只接受紧邻的上一块且偏移终点和校验值相同，补发确认时不重复写入或推进进度。 */
         if (seq && frame_seq == seq - 1u && offset + len == got && expected_crc == last_crc)
         {
             rc = ota_eth_send_ack(frame_seq, got, 0u);

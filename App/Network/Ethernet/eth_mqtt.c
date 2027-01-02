@@ -1,4 +1,13 @@
-/* 以太网 MQTT 会话由网络任务独占，收发结果通过回调通知业务模块。 */
+/**
+  ******************************************************************************
+  * @file    eth_mqtt.c
+  * @brief   以太网 MQTT 会话建立、断线重连和消息分发
+  *
+  *  - 连接被接受后再订阅命令主题，订阅成功才允许业务层发布报文。
+  *  - 接收回调按总长度拼接分片，只把主题匹配且长度完整的命令交给队列。
+  *  - 建链超时、链路断开或发布确认超时都会进入退避重连流程。
+  ******************************************************************************
+  */
 #include "app_config.h"
 #include "eth_mqtt.h"
 #include "command.h"
@@ -38,6 +47,7 @@ static void enter_backoff(const char *reason)
     s_subscribe_failed = 0u;
     s_drop_payload = 1u;
     s_last_attempt = xTaskGetTickCount();
+    /* 失败后从一秒开始逐次加倍，最长等待三十秒，避免服务器离线时频繁建链。 */
     s_retry_ms = s_retry_ms == 0u ? 1000u :
                  (s_retry_ms >= 16000u ? 30000u : s_retry_ms * 2u);
     LOG_WARN("[MQTT] %s, retry in %lu ms\r\n",
@@ -119,6 +129,7 @@ static void connection_result(mqtt_client_t *client, void *arg,
 
 static void subscribe_result(void *arg, err_t error)
 {
+    /* 回调可能晚于会话状态变化，只有当前客户端仍在等待订阅结果时才能转为在线。 */
     if (arg != s_client || s_state != ETH_MQTT_SUBSCRIBING) return;
     if (error != ERR_OK)
     {
@@ -159,6 +170,7 @@ static void incoming_data(void *arg, const u8_t *data, u16_t length, u8_t flags)
         s_drop_payload = 1u;
     }
 
+    /* 收到末片仍要核对总长度，不能把截断的报文作为独立命令执行。 */
     if ((flags & MQTT_DATA_FLAG_LAST) != 0u)
     {
         if (!s_drop_payload && s_rx_length == s_rx_expected)

@@ -1,13 +1,14 @@
 @echo off
+REM ******************************************************************************
+REM * @file    flash.bat
+REM * @brief   通过调试探针烧录网关应用  *
+REM *
+REM *  - 应用镜像缺失时先运行构建脚本，已有镜像则直接使用。  *
+REM *  - 可用 STLINK_CLI 指定烧录工具路径，脚本按工具类型选择命令格式。  *
+REM ******************************************************************************
 setlocal
 title STM32F407 IoT Edge Gateway - Flash
 
-REM ============================================================
-REM  Build (if needed) and flash the firmware via ST-LINK (SWD).
-REM  Usage: connect the ST-LINK probe to the board, then run flash.bat
-REM  Optional env:
-REM    STLINK_CLI   full path to STM32_Programmer_CLI.exe or ST-LINK_CLI.exe
-REM ============================================================
 
 set "PROJ=%~dp0"
 if "%PROJ:~-1%"=="\" set "PROJ=%PROJ:~0,-1%"
@@ -15,7 +16,7 @@ cd /d "%PROJ%"
 
 set "HEX=%PROJ%\build\IoTEdgeGateway.hex"
 
-REM ---- build first if the hex is missing ----
+REM ---- 应用镜像不存在时先构建 ----  *
 if not exist "%HEX%" (
   echo [INFO] %HEX% not found, building first...
   call "%PROJ%\build.bat"
@@ -29,7 +30,7 @@ if not exist "%HEX%" (
   exit /b 1
 )
 
-REM ---- locate the programmer CLI ----
+REM ---- 查找烧录命令行工具 ----  *
 set "PROG="
 if defined STLINK_CLI if exist "%STLINK_CLI%" set "PROG=%STLINK_CLI%"
 if not defined PROG for /f "delims=" %%i in ('where STM32_Programmer_CLI 2^>nul') do if not defined PROG set "PROG=%%i"
@@ -47,7 +48,7 @@ if not defined PROG (
 echo [INFO] Programmer: %PROG%
 echo [INFO] Flashing %HEX% via SWD...
 
-REM ---- pick the right syntax for the detected tool ----
+REM ---- 按检测到的烧录工具选择命令格式 ----  *
 echo %PROG% | findstr /i "STM32_Programmer_CLI" >nul
 if %errorlevel%==0 (
   "%PROG%" -c port=SWD mode=UR -w "%HEX%" -v -rst

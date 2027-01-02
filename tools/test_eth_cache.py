@@ -1,3 +1,10 @@
+# ******************************************************************************
+# * @file    test_eth_cache.py
+# * @brief   编译并执行网关主机回归测试
+# *
+# *  - 在临时目录中准备示例配置和必要的头文件，隔离现场服务器账号。
+# *  - 依次运行网络缓存、授时、设备控制、日志和外接总线测试。
+# ******************************************************************************
 """使用本机 Python 和 GCC 测试设备与网络模块，无需开发板。"""
 from pathlib import Path
 import shutil
@@ -17,14 +24,14 @@ with tempfile.TemporaryDirectory() as tmp:
         header = work / name
         header.parent.mkdir(parents=True, exist_ok=True)
         header.touch()
-    for test in ('eth_cache', 'sntp', 'devices', 'log'):
+    for test in ('eth_cache', 'sntp', 'devices', 'log', 'rs485'):
         exe = work / (test+'.exe')
         subprocess.run(['gcc', '-std=c11', '-Wall', '-Wextra', '-Werror',
                         '-I', tmp, '-IApp/Storage', '-IApp/Core', '-IApp/Ota',
                         '-IApp/Device', '-IApp/Health', '-IApp/Diagnostics', '-IApp/Time',
                         '-IApp/Network/Ethernet', '-IApp/Config', '-IBSP/System',
                         '-IMiddlewares/Third_Party/LwIP/src/include',
-                        '-IApp/Cloud', '-IBSP/Storage', '-IThirdParty/cJSON',
+                         '-IApp/Cloud', '-IBSP/Storage', '-IThirdParty/cJSON', '-IBSP/Sensors',
                         f'tools/test_{test}.c',
                         *(['App/Storage/app_offline.c', 'ThirdParty/cJSON/cJSON.c']
                           if test == 'eth_cache' else []), '-lm',

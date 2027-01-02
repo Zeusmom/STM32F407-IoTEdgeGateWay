@@ -13,8 +13,8 @@ void bsp_iwdg_init(void)
 {
     IWDG->KR  = 0xCCCCu;   /* 启动 IWDG */
     IWDG->KR  = 0x5555u;   /* 允许写 PR / RLR */
-    IWDG->PR  = 4u;        /* LSI / 64 = 500Hz */
-    IWDG->RLR = 4000u;     /* 4000 / 500 = 8s */
+    IWDG->PR  = 4u;        /* 低速内部时钟经 64 分频后标称为 500 赫兹 */
+    IWDG->RLR = 4000u;     /* 按标称频率计算，超时约八秒 */
     while (IWDG->SR != 0u)
     {
         /* 等待 PVU / RVU 更新完成 */

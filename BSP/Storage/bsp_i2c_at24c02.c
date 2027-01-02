@@ -30,7 +30,7 @@ static void at24_dwt_enable(void)
 static void i2c_delay(void)   /* 半位周期 ≈5us → 100kHz */
 {
     uint32_t start = DWT->CYCCNT;
-    uint32_t cyc = SystemCoreClock / 200000u;   /* 5us */
+    uint32_t cyc = SystemCoreClock / 200000u;   /* 半个时钟周期约五微秒 */
     uint32_t guard = 0u;
 
     /* CYCCNT 未使能时计数恒为 0，(0 - 0) < cyc 永远成立 → 死循环。
@@ -153,7 +153,7 @@ uint8_t at24c02_read(uint8_t addr, uint8_t *buf, uint16_t len)
         return AT24C02_ERR_ACK;
     }
 
-    /* Repeated START → 进入读模式 */
+    /* 保持总线占用，发出重复起始条件后转入读模式 */
     i2c_start();
     if (i2c_write_byte(AT24C02_DEV_R))
     {
@@ -169,6 +169,7 @@ uint8_t at24c02_read(uint8_t addr, uint8_t *buf, uint16_t len)
     return AT24C02_OK;
 }
 
+/* 页写越过八字节边界会回卷到本页起点，因此每轮最多写到当前页的最后一个字节。 */
 uint8_t at24c02_write(uint8_t addr, const uint8_t *buf, uint16_t len)
 {
     at24_dwt_enable();   /* 惰性使能：不依赖上层是否调过 at24c02_init() */

@@ -20,7 +20,7 @@ extern "C" {
 
 void bsp_iwdg_init(void);      /* 启动 IWDG，调用后约 8s 内必须开始刷新 */
 void bsp_iwdg_refresh(void);   /* 喂狗 */
-uint32_t bsp_iwdg_feed_count(void);  /* 累计喂狗次数（诊断：卡住时该值不再增长） */
+uint32_t bsp_iwdg_feed_count(void);  /* 初始化后的周期刷新次数，不含启动时的首次刷新 */
 
 #ifdef __cplusplus
 }

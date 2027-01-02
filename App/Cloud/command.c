@@ -1,3 +1,13 @@
+/**
+  ******************************************************************************
+  * @file    command.c
+  * @brief   下行命令的排队、参数检查、执行与回执
+  *
+  *  - 网络回调复制完整报文，网络任务每轮最多从队列取出一条执行。
+  *  - 涉及总线的请求转给采集任务，完成后再按原命令编号发送回执。
+  *  - 改址需引用本次会话中有效的探测编号；断线时撤销尚未使用的编号。
+  ******************************************************************************
+  */
 #include "command.h"
 #include "app_config.h"
 #include "app_ota.h"
@@ -25,6 +35,62 @@ static uint8_t s_read;
 static uint8_t s_write;
 static uint8_t s_count;
 
+/* 只有网络任务投递操作，只有采集任务访问串口；结果由网络任务取走后才能复用此槽。 */
+static const char *const rs_names[] = {"rs485_probe", "rs485_set_addr", "rs485_verify"};
+static struct {
+    volatile enum { EMPTY, QUEUED, RUNNING, DONE } phase;
+    rs_action_t action;
+    int32_t id, probe;
+    TickType_t queued, armed;
+    const char *status;
+} rs;
+
+int command_rs_take(rs_action_t *action)
+{
+    int taken = 0;
+    taskENTER_CRITICAL();
+    if (rs.phase == QUEUED) {
+        /* 超过两秒仍未被采集任务取走的请求直接过期，避免延迟执行旧的写命令。 */
+        if (xTaskGetTickCount() - rs.queued >= pdMS_TO_TICKS(2000u)) {
+            rs.status = "expired";
+            rs.phase = DONE;
+        } else {
+            rs.phase = RUNNING;
+            *action = rs.action;
+            taken = 1;
+        }
+    }
+    taskEXIT_CRITICAL();
+    return taken;
+}
+
+void command_rs_finish(const char *status)
+{
+    /* 这里只保存指针，调用方传入的状态字符串须一直有效到网络任务发出回执。 */
+    taskENTER_CRITICAL();
+    rs.status = status;
+    rs.phase = DONE;
+    taskEXIT_CRITICAL();
+}
+
+static int queue_rs(rs_action_t action, int32_t id, int32_t probe)
+{
+    if (!SENSOR_EN_RS485 || SENSOR_SIMULATE || app_ota_pending() || rs.phase != EMPTY)
+        return 0;
+    TickType_t now = xTaskGetTickCount();
+    /* 写操作只能引用最近一次成功探测的命令编号，有效期从网络任务取走探测结果时算起。 */
+    if (action == RS_WRITE && (!rs.probe || probe != rs.probe ||
+        now - rs.armed >= pdMS_TO_TICKS(45000u))) return 0;
+    rs.probe = 0; /* 探测编号只用一次，本次写入失败也不退回。 */
+    taskENTER_CRITICAL();
+    rs.action = action;
+    rs.id = id;
+    rs.queued = now;
+    rs.phase = QUEUED;
+    taskEXIT_CRITICAL();
+    return 1;
+}
+
 int command_enqueue(const char *payload, uint16_t length)
 {
     if (payload == NULL || length == 0u || length >= CLOUD_COMMAND_MAX_PAYLOAD) return -1;
@@ -38,6 +104,7 @@ int command_enqueue(const char *payload, uint16_t length)
     return 0;
 }
 
+/* 先检查数值能否无损表示为整数，防止小数命令编号被截断后与其他请求混淆。 */
 static int json_integer(const cJSON *item, int32_t *value)
 {
     if (!cJSON_IsNumber(item) || item->valuedouble < -2147483648.0 ||
@@ -175,6 +242,24 @@ static void execute_command(const char *payload, uint16_t length)
         app_tasks_log_mem();
         status = "executed";
     }
+    else if (strncmp(name, "rs485_", 6) == 0)
+    {
+        int32_t probe = 0, old_addr, new_addr;
+        /* 检测和验证只读；写入还需操作者明确确认已单独连接光照设备，并指定从 1 改为 2。 */
+        int queued = 0;
+        if (!strcmp(name, rs_names[RS_PROBE])) queued = queue_rs(RS_PROBE, id, 0);
+        else if (!strcmp(name, rs_names[RS_VERIFY])) queued = queue_rs(RS_VERIFY, id, 0);
+        else if (!strcmp(name, rs_names[RS_WRITE]) &&
+                 cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "isolated")) &&
+                 json_integer(cJSON_GetObjectItemCaseSensitive(root, "old_addr"), &old_addr) &&
+                 json_integer(cJSON_GetObjectItemCaseSensitive(root, "new_addr"), &new_addr) &&
+                 old_addr == 1 && new_addr == 2 && json_integer(value, &probe))
+            queued = queue_rs(RS_WRITE, id, probe);
+        if (queued) {
+            cJSON_Delete(root);
+            return; /* 等待采集任务完成，再发送最终回执。 */
+        }
+    }
     else if (strcmp(name, "ota") == 0)
     {
         const cJSON *host = cJSON_GetObjectItemCaseSensitive(root, "host");
@@ -184,7 +269,7 @@ static void execute_command(const char *payload, uint16_t length)
         const cJSON *proto = cJSON_GetObjectItemCaseSensitive(root, "proto");
         int32_t port_value, size_value;
         uint32_t crc;
-        if (!app_ota_pending() && cJSON_IsString(host) && host->valuestring != NULL &&
+        if (rs.phase == EMPTY && !app_ota_pending() && cJSON_IsString(host) && host->valuestring != NULL &&
             cJSON_IsString(proto) && strcmp(proto->valuestring, "chunk1") == 0 &&
             json_integer(port, &port_value) && port_value > 0 && port_value <= UINT16_MAX &&
             json_integer(size, &size_value) && size_value > 0 &&
@@ -210,8 +295,27 @@ void command_step(uint8_t online)
     {
         /* 断线后丢弃旧会话中尚未执行的命令。 */
         s_read = s_write = s_count = 0u;
+        taskENTER_CRITICAL();
+        /* 已开始的串口事务允许结束，但清除旧编号，防止重连后向新会话发送旧回执。 */
+        rs.probe = 0;
+        if (rs.phase != RUNNING) rs.phase = EMPTY;
+        else rs.id = 0;
+        taskEXIT_CRITICAL();
         return;
     }
+    taskENTER_CRITICAL();
+    int done = rs.phase == DONE;
+    if (done) rs.phase = EMPTY;
+    taskEXIT_CRITICAL();
+    if (done && rs.id) {
+        if (!strcmp(rs.status, "probe_ok")) {
+            rs.probe = rs.id;
+            rs.armed = xTaskGetTickCount();
+        }
+        send_ack(rs.id, rs_names[rs.action], rs.status);
+    }
+    if (rs.probe && xTaskGetTickCount() - rs.armed >= pdMS_TO_TICKS(45000u))
+        rs.probe = 0;
     if (s_count == 0u) return;
     command_slot_t *slot = &s_queue[s_read];
     execute_command(slot->payload, slot->length);

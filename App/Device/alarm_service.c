@@ -1,3 +1,12 @@
+/**
+  ******************************************************************************
+  * @file    alarm_service.c
+  * @brief   板载温湿度和光照的阈值判定与静音管理
+  *
+  *  - 采样或阈值变化后重新计算各通道越限位，读数等于边界时仍属正常。
+  *  - 静音作用于本轮全部报警；所有越限位清除后，下一次报警可重新发声。
+  ******************************************************************************
+  */
 #include "alarm_service.h"
 #include "device_control.h"
 #include "FreeRTOS.h"
@@ -20,6 +29,7 @@ static void evaluate(void)
     s_bad = 0u;
     for (unsigned i = 0; i < ALARM_CH_COUNT; ++i)
     {
+        /* 阈值按整单位保存，先放大阈值再比较，以保留刚好超过边界的十分位读数。 */
         int32_t scale = i == ALARM_CH_LUX ? 1 : 10;
         if (s_channels[i].valid &&
             (s_channels[i].value < s_channels[i].lo * scale ||

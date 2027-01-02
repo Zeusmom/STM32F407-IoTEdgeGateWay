@@ -1,3 +1,10 @@
+# ******************************************************************************
+# * @file    check_cubemx_config.py
+# * @brief   核对硬件配置、生成代码和构建路径
+# *
+# *  - 检查关键引脚、启动顺序、中断入口及应用向量表位置。
+# *  - 对照命令行构建与开发环境的源码和头文件目录，提示需人工复核的网络配置。
+# ******************************************************************************
 """检查 CubeMX 生成配置与手工维护的工程路径是否仍匹配。"""
 
 from pathlib import Path
@@ -26,6 +33,12 @@ def read(name):
 
 ioc = set(read("IoTEdgeGateway.ioc").splitlines())
 required_ioc = {
+    "PC2.GPIO_Label=RS485_DE": "外接 MAX3485 DE",
+    "PC3.GPIO_Label=RS485_RE": "外接 MAX3485 /RE",
+    "PG6.GPIO_Label=ONBOARD_485_RE": "板载 MAX485 方向控制",
+    "PC6.Signal=USART6_TX": "USART6 TX",
+    "PC7.Signal=USART6_RX": "USART6 RX",
+    "USART6.BaudRate=9600": "Modbus 波特率",
     "PE3.GPIO_Label=LED0": "PE3 的 LED0 标签",
     "PG8.GPIO_Label=W25_CS": "PG8 的 W25Q 片选标签",
     "PB8.GPIO_Label=IIC_SCL": "PB8 的软件 I2C 时钟标签",
@@ -64,7 +77,7 @@ main_c = without_comments(read("Core/Src/main.c"))
 previous = -1
 for token in ("MX_GPIO_Init", "MX_TIM7_Init", "MX_USART1_UART_Init",
               "MX_SPI1_Init", "MX_FSMC_Init", "MX_RTC_Init", "MX_I2C2_Init",
-              "w25_init", "app_tasks_create", "bsp_iwdg_init", "vTaskStartScheduler"):
+              "MX_USART6_UART_Init", "w25_init", "app_tasks_create", "bsp_iwdg_init", "vTaskStartScheduler"):
     call = re.search(rf"^\s*{token}\s*\(\s*\)\s*;", main_c, re.M)
     require(call, f"main.c 缺少调用 {token}")
     if call:
@@ -73,7 +86,10 @@ for token in ("MX_GPIO_Init", "MX_TIM7_Init", "MX_USART1_UART_Init",
 require(re.search(r"SCB->VTOR\s*=\s*0x08010000[Uu]?;", main_c), "应用向量表地址不匹配")
 require("RCC_RTCCLKSOURCE_LSE" in read("Core/Src/stm32f4xx_hal_msp.c"), "RTC 时钟源应为 LSE")
 irq = without_comments(read("Core/Src/stm32f4xx_it.c"))
-for call in ("HAL_ETH_IRQHandler(&heth)", "HAL_TIM_IRQHandler(&htim7)"):
+require(re.search(r"^#define\s+HAL_ETH_MODULE_ENABLED\b",
+                  without_comments(read("Core/Inc/stm32f4xx_hal_conf.h")), re.M),
+        "CubeMX 重新生成后需恢复 HAL_ETH_MODULE_ENABLED")
+for call in ("HAL_ETH_IRQHandler(&heth)", "HAL_TIM_IRQHandler(&htim7)", "HAL_UART_IRQHandler(&huart6)"):
     require(call in irq, f"缺少中断处理 {call}")
 
 network = without_comments(read("App/Network/network_task.c"))
@@ -141,6 +157,8 @@ require((ROOT / "LWIP/Target/ethernetif.c").is_file(),
 require((ROOT / "Middlewares/Third_Party/LwIP/src/include/lwip/tcp.h").is_file(),
         "缺少 LwIP TCP 头文件")
 opts = read("LWIP/Target/lwipopts.h")
+require(re.search(r"^#define\s+MQTT_OUTPUT_RINGBUF_SIZE\s+2048\b", opts, re.M),
+        "包含两路 RS485 计数的诊断帧需要 2048 字节 MQTT 输出环形缓冲")
 for macro in ("NO_SYS", "LWIP_TCP", "LWIP_MQTT"):
     require(re.search(rf"^#define\s+{macro}\s+1\b", opts, re.M), f"检查 lwipopts.h 的 {macro}")
 warnings.append("RMII/LwIP 部分由手工维护；生成后还需复核引脚、时钟、中断及以太网接口差异。")

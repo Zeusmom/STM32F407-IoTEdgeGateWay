@@ -1,3 +1,12 @@
+/**
+  ******************************************************************************
+  * @file    app_selftest.c
+  * @brief   启动时验证外部闪存、串行存储器和静态内存
+  *
+  *  - 闪存仅在器件标识匹配后测试第零扇区，串行存储器只测试前八字节。
+  *  - 外部静态内存测试会覆盖显示缓冲区，界面任务必须等整轮测试结束。
+  ******************************************************************************
+  */
 #include "app_selftest.h"
 #include "app_probe.h"
 #include "FreeRTOS.h"
@@ -88,6 +97,7 @@ void app_selftest_run(void)
         LOG_INFO("[SRAM] 1MB walk test PASS\r\n");
     else
         LOG_ERROR("[SRAM] walk test FAIL @0x%08lX\r\n", (unsigned long)fail_address);
+    /* 即使发现失配也要结束等待；测试结果通过日志报告，标志只用于同步访问顺序。 */
     s_selftest_done = 1u;
 }
 
